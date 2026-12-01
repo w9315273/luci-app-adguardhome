@@ -58,6 +58,8 @@ endef
 
 define Package/luci-app-adguardhome-tk/install
 	cp -pR ./root/* $(1)/
+	sed -i "s/^var pluginVersion = 'dev';/var pluginVersion = 'v$(PKG_VERSION)-$(PKG_RELEASE)';/" \
+		$(1)/www/luci-static/resources/view/adguardhome/base.js
 endef
 
 define Package/luci-i18n-adguardhome-tk-zh-cn/install
