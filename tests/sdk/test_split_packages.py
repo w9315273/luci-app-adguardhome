@@ -11,7 +11,8 @@ with tempfile.TemporaryDirectory() as tmp:
     (t/'main').mkdir(); (t/'lang').mkdir()
     harness=f'TOPDIR:={t}\nINCLUDE_DIR:={t}\ninclude {ROOT}/Makefile\nall:\n\t$(call Package/luci-app-adguardhome-tk/install,{t}/main)\n\t$(call Package/luci-i18n-adguardhome-tk-zh-cn/install,{t}/lang)\n'
     (t/'test.mk').write_text(harness)
-    subprocess.run(['make','-s','-f',str(t/'test.mk')],cwd=ROOT,env=env,check=True,stdout=subprocess.DEVNULL,timeout=30)
+    subprocess.run(['make','-s','-f',str(t/'test.mk'),'PKG_VERSION=8.7.6','PKG_RELEASE=3'],cwd=ROOT,env=env,check=True,stdout=subprocess.DEVNULL,timeout=30)
+    assert "var pluginVersion = 'v8.7.6-3';" in (t/'main/www/luci-static/resources/view/adguardhome/base.js').read_text()
     assert not list((t/'main').rglob('*.lmo'))
     assert (t/'main/etc/init.d/AdGuardHome').stat().st_mode & 0o111
     assert (t/'lang/usr/lib/lua/luci/i18n/AdGuardHome.zh-cn.lmo').stat().st_size > 0
