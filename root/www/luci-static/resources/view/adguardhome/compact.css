@@ -2,15 +2,33 @@
 .agh-compact-card {
 	margin-bottom: 0.75rem;
 }
+.agh-base-card {
+	position: relative;
+}
 .agh-plugin-version {
-	padding: 0 0.75rem 0.5rem;
-	text-align: right;
-	font-size: 0.75rem;
+	--agh-version-inset: 14px;
+	position: absolute;
+	right: var(--agh-version-inset);
+	bottom: 0;
+	display: flex;
+	height: var(--agh-version-inset);
+	font-size: calc(var(--agh-version-inset) * 0.65);
+	font-weight: 400;
+	line-height: 1;
+	white-space: nowrap;
+	-webkit-text-size-adjust: 100%;
+	text-size-adjust: 100%;
+}
+@media (max-width: 600px) {
+	.agh-plugin-version {
+		--agh-version-inset: 12px;
+	}
 }
 .agh-plugin-version a {
 	display: inline-flex;
 	align-items: center;
 	gap: 0.35em;
+	font: inherit;
 	color: inherit;
 	opacity: 0.7;
 	text-decoration: none;
@@ -25,12 +43,13 @@
 }
 .agh-plugin-version a:hover,
 .agh-plugin-version a:focus-visible {
+	color: #3479ed;
 	opacity: 1;
-	text-decoration: underline;
+	text-decoration: none;
 }
 .agh-plugin-version a:focus-visible {
-	outline: 2px solid currentColor;
-	outline-offset: 2px;
+	outline: 1px solid currentColor;
+	border-radius: 2px;
 }
 .agh-compact-card .cbi-value {
 	margin-bottom: 0;
