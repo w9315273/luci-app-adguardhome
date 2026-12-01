@@ -2,6 +2,55 @@
 .agh-compact-card {
 	margin-bottom: 0.75rem;
 }
+.agh-base-card {
+	position: relative;
+}
+.agh-plugin-version {
+	--agh-version-inset: 14px;
+	position: absolute;
+	right: var(--agh-version-inset);
+	bottom: 0;
+	display: flex;
+	height: var(--agh-version-inset);
+	font-size: calc(var(--agh-version-inset) * 0.65);
+	font-weight: 400;
+	line-height: 1;
+	white-space: nowrap;
+	-webkit-text-size-adjust: 100%;
+	text-size-adjust: 100%;
+}
+@media (max-width: 600px) {
+	.agh-plugin-version {
+		--agh-version-inset: 12px;
+	}
+}
+.agh-plugin-version a {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.35em;
+	font: inherit;
+	color: inherit;
+	opacity: 0.7;
+	text-decoration: none;
+}
+.agh-plugin-version a::before {
+	content: '';
+	width: 1em;
+	height: 1em;
+	background-color: currentColor;
+	-webkit-mask: url("github.svg") center / contain no-repeat;
+	mask: url("github.svg") center / contain no-repeat;
+}
+.agh-plugin-version a:hover,
+.agh-plugin-version a:focus-visible {
+	color: #3479ed;
+	opacity: 1;
+	text-decoration: none;
+}
+.agh-plugin-version a:focus-visible {
+	outline: 1px solid currentColor;
+	border-radius: 2px;
+}
 .agh-compact-card .cbi-value {
 	margin-bottom: 0;
 	padding-top: 0.35rem;
@@ -330,4 +379,64 @@
 	.agh-backup-row > [data-action="restore-both"] {
 		grid-column: core / delete;
 	}
+}
+
+.agh-release-badge {
+	position: relative;
+	cursor: pointer;
+	font: inherit;
+	background: #e0f2fe;
+	border-color: #7dd3fc;
+	color: #075985;
+}
+.agh-release-badge.agh-unread::after {
+	content: '';
+	position: absolute;
+	top: -2px;
+	right: 1px;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: #dc2626;
+}
+.modal.agh-release-dialog {
+	max-width: 34rem;
+}
+.agh-release-versions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 0.55rem;
+	font-variant-numeric: tabular-nums;
+}
+.agh-release-versions > strong {
+	padding: 0.1em 0.65em;
+	border-radius: 1em;
+	background: rgba(54, 155, 133, 0.18);
+}
+.modal .agh-release-summary {
+	line-height: 1.65;
+	white-space: pre-line;
+	overflow-wrap: anywhere;
+}
+.modal.agh-release-dialog .agh-release-actions {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	padding-top: 0.75rem;
+	border-top: 1px solid rgba(128, 128, 128, 0.22);
+}
+.agh-release-actions > a {
+	margin-right: auto;
+	text-decoration: underline;
+	text-underline-offset: 0.15em;
+}
+.modal.agh-release-dialog .right.agh-release-actions > button.btn {
+	flex: none;
+	margin: 0;
+}
+.agh-release-summary:empty {
+	display: none;
 }

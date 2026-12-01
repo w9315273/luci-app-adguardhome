@@ -87,6 +87,8 @@ jobs:
         run: bash scripts/prepare-sdk.sh
 
       - name: 构建包
+        env:
+          AGH_RELEASE_REPO: ${{ vars.AGH_RELEASE_REPO }}
         run: runuser -u buildbot -- bash scripts/build-apk.sh
 
       - name: 分包与安装迁移回归

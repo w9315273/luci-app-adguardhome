@@ -612,3 +612,12 @@ msgstr "已保存，但服务重载失败，请检查日志"
 
 msgid "Unable to apply verbose logging"
 msgstr "无法应用详细日志设置"
+
+msgid "New version"
+msgstr "新版本"
+
+msgid "View release notes"
+msgstr "查看发布说明"
+
+msgid "LuCI plugin update available"
+msgstr "LuCI 插件有新版本"

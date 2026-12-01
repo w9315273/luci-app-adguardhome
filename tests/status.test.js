@@ -29,6 +29,106 @@ function harness(translate = text => text) {
  return { page: module.render(), nodes, polls, redirect: () => nodes[2].textContent };
 }
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+function noticePage(storage, fetch, clock, lang = 'en') {
+ const timers = new Map(), nodes = [], events = new EventTarget(), methods = [];
+ let modal;
+ const element = (tag, attrs, children) => {
+  const classes = new Set();
+  const node = { tag, attrs, children, style: {}, classes,
+   classList: { toggle: (c, on) => on ? classes.add(c) : classes.delete(c), remove: c => classes.delete(c) },
+   appendChild(child) { this.children.push(child); } };
+  nodes.push(node);
+  return node;
+ };
+ const makePage = new Function('baseclass', 'rpc', 'poll', 'E', '_', 'sessionStorage', 'localStorage',
+  'L', 'window', 'document', 'ui', 'fetch', 'Date', 'setTimeout', 'clearTimeout',
+  source.replace("var pluginVersion = 'dev';", "var pluginVersion = 'v2.7.0-2';"));
+ const view = makePage({ extend: x => x }, { declare(spec) {
+  methods.push(spec.method);
+  return async () => ({});
+ } }, { add() {} }, element, x => x, new Map(), storage, {}, events, { documentElement: { lang } },
+  { showModal(title, body) { modal = body; }, hideModal() { modal = null; } }, fetch, clock,
+  (fn, ms) => { const id = Symbol(); timers.set(id, { fn, at: clock.now() + ms }); return id; },
+  id => timers.delete(id));
+ view.render();
+ return { get badge() { return nodes.find(n => n.attrs.class === 'agh-release-badge'); },
+  get modal() { return modal; }, methods,
+  wake() { for (const [id, t] of timers) if (t.at <= clock.now()) { timers.delete(id); t.fn(); } },
+  storageEvent(key, newValue) { events.dispatchEvent(Object.assign(new Event('storage'), { key, newValue })); }
+ };
+}
+
+test('跨页共享新版和已读标记, 弹窗只提供发布说明和取消', async () => {
+ let now = 0, requests = 0, finish;
+ const clock = { now: () => now }, entries = new Map();
+ const storage = { getItem: k => entries.get(k), setItem: (k, v) => entries.set(k, v) };
+ const fetch = () => { requests++; return new Promise(resolve => { finish = resolve; }); };
+ const first = noticePage(storage, fetch, clock, 'zh-Hans');
+ const second = noticePage(storage, fetch, clock, 'ko');
+ await flush();
+ assert.equal(requests, 1);
+ assert.equal(first.badge.style.display, 'none');
+ assert.equal(second.badge.style.display, 'none');
+
+ const body = '> [!IMPORTANT]\n> 中文摘要\n\n> [!IMPORTANT]\n> English summary';
+ const release = { tag_name: 'v2.8.0-1', body };
+ finish({ ok: true, json: async () => release });
+ await flush();
+ const releaseKey = Array.from(entries.keys())[0];
+ second.storageEvent(releaseKey, entries.get(releaseKey));
+ await flush();
+ assert.equal(requests, 1);
+ for (const page of [first, second]) {
+  assert.equal(page.badge.style.display, 'inline-flex');
+  assert.equal(page.badge.classes.has('agh-unread'), true);
+ }
+ first.badge.attrs.click();
+ assert.deepEqual(first.modal[1].children, ['中文摘要']);
+ const seenKey = Array.from(entries.keys()).find(k => k.includes('seenRelease'));
+ second.storageEvent(seenKey, entries.get(seenKey));
+ assert.equal(second.badge.classes.has('agh-unread'), false);
+ second.badge.attrs.click();
+ assert.deepEqual(second.modal[1].children, ['English summary']);
+ const actions = second.modal[2].children;
+ assert.deepEqual(actions.map(n => n.children), ['View release notes', 'Cancel']);
+ assert.equal(actions[0].attrs.href, 'https://github.com/w9315273/luci-app-adguardhome/releases/tag/v2.8.0-1');
+ actions[1].attrs.click();
+ assert.equal(second.modal, null);
+ assert.deepEqual(second.methods, ['getCoreInfo', 'list', 'getRedirectStatus']);
+
+ now = 3600000;
+ second.wake();
+ assert.equal(requests, 2);
+ finish({ ok: true, json: async () => ({ tag_name: 'v2.7.0-2' }) });
+ await flush();
+ assert.equal(second.badge.style.display, 'none');
+});
+
+test('中断后按剩余冷却时间重试, 禁用浏览器存储时也限制请求频率', async () => {
+ const entries = new Map();
+ for (const blocked of [false, true]) {
+  let now = 0, requests = 0;
+  const storage = { getItem: k => { if (blocked) throw Error('disabled'); return entries.get(k); },
+   setItem: (k, v) => { if (blocked) throw Error('disabled'); entries.set(k, v); } };
+  const fetch = async () => {
+   if (++requests === 1) throw Error('offline');
+   return { ok: true, json: async () => ({ tag_name: 'v2.8.0-1' }) };
+  };
+  let page = noticePage(storage, fetch, { now: () => now });
+  await flush();
+  now = 1000;
+  if (!blocked) page = noticePage(storage, fetch, { now: () => now });
+  await flush();
+  now = 299999; page.wake(); await flush();
+  assert.equal(requests, 1);
+  now++; page.wake(); await flush();
+  assert.equal(requests, 2);
+  assert.equal(page.badge.style.display, 'inline-flex');
+  now += 3599999; page.wake(); await flush();
+  assert.equal(requests, 2);
+ }
+});
+
 test('状态栏使用插件自己的核心译名', async () => {
  const catalog = fs.readFileSync(path.join(root, 'po/zh-cn/AdGuardHome.po'), 'utf8');
  const entry = catalog.match(/^msgctxt "([^"]+)"\nmsgid "Core"\nmsgstr "([^"]+)"$/m);

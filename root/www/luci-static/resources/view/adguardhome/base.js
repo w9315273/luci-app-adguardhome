@@ -90,6 +90,18 @@ return view.extend({
 
 		s.anonymous = true;
 		s.addremove = false;
+		s.renderContents = function(cfgsections, nodes) {
+			var card = form.TypedSection.prototype.renderContents.call(this, cfgsections, nodes);
+			card.classList.add('agh-compact-card', 'agh-base-card');
+			var label = 'LuCI AdGuard Home ' + status.pluginVersion;
+			card.appendChild(E('div', { 'class': 'agh-plugin-version' }, E('a', {
+				'href': status.repositoryURL,
+				'target': '_blank',
+				'rel': 'noopener noreferrer',
+				'aria-label': 'GitHub · ' + label
+			}, label)));
+			return card;
+		};
 
 		o = s.option(
 			form.Flag,
@@ -389,13 +401,9 @@ return view.extend({
 			forceButton.addEventListener('click', function() { return startUpdate(true); });
 			poll.add(refreshUpdate, 3);
 			var settingsCard = node.querySelector('.cbi-section');
-			settingsCard.classList.add('agh-compact-card', 'agh-base-card');
 			var settingsFields = settingsCard.querySelector('.cbi-section-node') || settingsCard;
 			settingsFields.appendChild(updatePanel);
 			node.insertBefore(sharedStatus.node, node.firstChild);
-			node.insertBefore(E('link', {
-				'rel': 'stylesheet', 'href': L.resource('view/adguardhome/compact.css')
-			}), node.firstChild);
 
 			var portInput = node.querySelector('[data-name="httpport"] input');
 			var portField = node.querySelector('[data-name="httpport"] .cbi-value-field');
@@ -426,7 +434,9 @@ return view.extend({
 				updateWebLink();
 			}
 
-			return node;
+			return E([E('link', {
+				'rel': 'stylesheet', 'href': L.resource('view/adguardhome/compact.css')
+			}), node]);
 		});
 	}
 });

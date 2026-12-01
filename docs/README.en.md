@@ -27,6 +27,7 @@ Manage AdGuard Home in OpenWrt's LuCI interface. LuCI pages are rewritten in Jav
 
 ## Features
 
+- Select **New version** in the status bar to see the LuCI plugin update summary and open the full release notes.
 - View service status and update the core. Before replacing an installed core, the updater backs up the current binary and YAML configuration together on the router, including when you force an update to the same version. To repair a damaged core, use **Force update** or **Upload core** in **Basic Settings**. The installer saves the damaged file and any existing YAML before replacing the core.
 - In **Basic Settings**, choose **Upload core** and select the `AdGuardHome` Linux binary or official `.tar.gz` archive for your router’s architecture. You can leave SHA-256 blank, enter a plain digest, or paste GitHub’s value with its `sha256:` prefix. If you enter a digest, installation proceeds only when the selected file matches it. For a `.tar.gz` upload, use the digest of the archive itself. Manual installation works offline and backs up the current core and YAML before replacement. [Official AdGuard Home releases](https://github.com/AdguardTeam/AdGuardHome/releases)
 - Under **Backup / Restore**, create separate backups of the core and YAML configuration. To roll back a version, choose **Restore both** on an entry containing the core and YAML. The plugin verifies both files, restores them together, then starts the service if enabled. **Restore core** and **Restore configuration** are also available individually. **Delete** removes the whole entry. Legacy `.prev` entries support restoring the core.
@@ -44,6 +45,10 @@ Manage AdGuard Home in OpenWrt's LuCI interface. LuCI pages are rewritten in Jav
 > ```sh
 > uclient-fetch -O /tmp/install-adguardhome.sh https://raw.githubusercontent.com/w9315273/luci-app-adguardhome/main/scripts/install.sh && sh /tmp/install-adguardhome.sh
 > ```
+
+## Building a fork
+
+LuCI checks `w9315273/luci-app-adguardhome` for releases by default. If you publish releases from a fork, set the GitHub Actions repository variable `AGH_RELEASE_REPO` to `owner/repository`. For a local SDK build, pass the same variable to `make`. After rebuilding, the update notification, release notes link, and Basic Settings repository link all use that repository.
 
 ## Screenshots
 
