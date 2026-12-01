@@ -361,3 +361,63 @@
 		grid-column: core / delete;
 	}
 }
+
+.agh-release-badge {
+	position: relative;
+	cursor: pointer;
+	font: inherit;
+	background: #e0f2fe;
+	border-color: #7dd3fc;
+	color: #075985;
+}
+.agh-release-badge.agh-unread::after {
+	content: '';
+	position: absolute;
+	top: -2px;
+	right: 1px;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: #dc2626;
+}
+.modal.agh-release-dialog {
+	max-width: 34rem;
+}
+.agh-release-versions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 0.55rem;
+	font-variant-numeric: tabular-nums;
+}
+.agh-release-versions > strong {
+	padding: 0.1em 0.65em;
+	border-radius: 1em;
+	background: rgba(54, 155, 133, 0.18);
+}
+.modal .agh-release-summary {
+	line-height: 1.65;
+	white-space: pre-line;
+	overflow-wrap: anywhere;
+}
+.modal.agh-release-dialog .agh-release-actions {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	padding-top: 0.75rem;
+	border-top: 1px solid rgba(128, 128, 128, 0.22);
+}
+.agh-release-actions > a {
+	margin-right: auto;
+	text-decoration: underline;
+	text-underline-offset: 0.15em;
+}
+.modal.agh-release-dialog .right.agh-release-actions > button.btn {
+	flex: none;
+	margin: 0;
+}
+.agh-release-summary:empty {
+	display: none;
+}

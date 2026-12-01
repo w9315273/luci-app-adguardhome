@@ -7,8 +7,6 @@
 'require ui';
 'require view/adguardhome/status as status';
 
-var pluginVersion = 'dev';
-
 var callInterfaces = rpc.declare({
 	object: 'luci.adguardhome',
 	method: 'getInterfaces',
@@ -95,9 +93,9 @@ return view.extend({
 		s.renderContents = function(cfgsections, nodes) {
 			var card = form.TypedSection.prototype.renderContents.call(this, cfgsections, nodes);
 			card.classList.add('agh-compact-card', 'agh-base-card');
-			var label = 'LuCI AdGuard Home ' + pluginVersion;
+			var label = 'LuCI AdGuard Home ' + status.pluginVersion;
 			card.appendChild(E('div', { 'class': 'agh-plugin-version' }, E('a', {
-				'href': 'https://github.com/w9315273/luci-app-adguardhome',
+				'href': status.repositoryURL,
 				'target': '_blank',
 				'rel': 'noopener noreferrer',
 				'aria-label': 'GitHub · ' + label

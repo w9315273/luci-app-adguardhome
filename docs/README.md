@@ -27,6 +27,7 @@
 
 ## 功能
 
+- 状态栏出现「新版本」时，点击气泡可查看 LuCI 插件的更新摘要，并打开该版本的完整发布说明。
 - 服务状态查看与核心更新。替换已安装的核心前会自动备份当前核心和 YAML，同版本强制更新也会创建备份。如果已有核心损坏，可在「基础设置」使用「强制更新」或「手动上传」修复。插件会先保留损坏的原件和已有的 YAML，随后才替换核心。
 - 在「基础设置」点「手动上传」，选择适用于路由器架构的 Linux 核心文件 `AdGuardHome` 或官方 `.tar.gz` 压缩包。SHA-256 可以留空，也可以填写纯摘要或直接粘贴 GitHub 上带 `sha256:` 前缀的值。填写后，路由器会先校验所选文件，匹配后才继续安装。上传压缩包时，校验值对应压缩包本身。手动安装支持离线操作和更新前自动备份。[AdGuard Home 官方发布页](https://github.com/AdguardTeam/AdGuardHome/releases)
 - 在「备份/恢复」页面可分别创建核心备份和配置备份。需要回退核心版本时，在包含核心和 YAML 的同一条记录上点「同时恢复」。插件会先校验两项，一起还原，再启动已启用的服务。也可点「恢复核心」或「恢复配置」单独还原。每条记录末尾的「删除」可移除整份备份。旧版 `.prev` 记录支持恢复核心。
@@ -44,6 +45,10 @@
 > ```sh
 > uclient-fetch -O /tmp/install-adguardhome.sh https://raw.githubusercontent.com/w9315273/luci-app-adguardhome/main/scripts/install.sh && sh /tmp/install-adguardhome.sh zh-cn
 > ```
+
+## 为 fork 构建插件
+
+LuCI 默认检查 `w9315273/luci-app-adguardhome` 的最新发布。如果你的 fork 自行发版，在 GitHub Actions 的仓库变量中设置 `AGH_RELEASE_REPO`，值为 `所有者/仓库名`。本地 SDK 构建可以给 `make` 传入同名参数。重新构建后，版本提醒、发布说明和基础设置卡片的仓库链接都会使用该仓库。
 
 ## 截图
 

@@ -8,6 +8,11 @@ PKG_NAME:=luci-app-adguardhome-tk
 PKG_VERSION:=2.7.0
 PKG_RELEASE:=2
 
+# 留空时使用上游发布仓库. fork 可在构建时指定 owner/repo.
+# 示例: make package/luci-app-adguardhome-tk/compile AGH_RELEASE_REPO=myname/luci-app-adguardhome
+export AGH_RELEASE_REPO
+PKG_CONFIG_DEPENDS:=AGH_RELEASE_REPO
+
 PKG_MAINTAINER:=w9315273
 PKG_BUILD_DEPENDS:=luci-base/host
 
@@ -58,8 +63,8 @@ endef
 
 define Package/luci-app-adguardhome-tk/install
 	cp -pR ./root/* $(1)/
-	sed -i "s/^var pluginVersion = 'dev';/var pluginVersion = 'v$(PKG_VERSION)-$(PKG_RELEASE)';/" \
-		$(1)/www/luci-static/resources/view/adguardhome/base.js
+	sh ./scripts/stamp-release.sh $(1)/www/luci-static/resources/view/adguardhome/status.js \
+		"v$(PKG_VERSION)-$(PKG_RELEASE)"
 endef
 
 define Package/luci-i18n-adguardhome-tk-zh-cn/install
