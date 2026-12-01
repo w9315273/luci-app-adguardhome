@@ -5,8 +5,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-adguardhome-tk
-PKG_VERSION:=2.7.0
-PKG_RELEASE:=2
+PKG_VERSION:=2.8.0
+PKG_RELEASE:=1
 
 # 留空时使用上游发布仓库. fork 可在构建时指定 owner/repo.
 # 示例: make package/luci-app-adguardhome-tk/compile AGH_RELEASE_REPO=myname/luci-app-adguardhome
