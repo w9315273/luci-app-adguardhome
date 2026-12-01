@@ -363,6 +363,28 @@ return {
 				};
 			}
 		},
+		getPluginUpdate: {
+			call: function() {
+				const proc = popen('/bin/sh /usr/share/AdGuardHome/update_plugin.sh status', 'r');
+				if (!proc)
+					die('Unable to read plugin update status');
+				const output = proc.read('all');
+				if (proc.close() != 0 || !output)
+					die('Unable to read plugin update status');
+				return json(output);
+			}
+		},
+		startPluginUpdate: {
+			args: { tag: '' },
+			call: function(request) {
+				const tag = request.args.tag;
+				if (type(tag) != 'string' || length(tag) > 64 || !match(tag, /^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$/))
+					return { started: false, reason: 'invalid_tag' };
+				const rc = system(['/bin/sh', '/usr/share/AdGuardHome/update_plugin.sh', 'start', tag], 5000);
+				const reasons = { '2': 'busy', '3': 'unsupported', '4': 'not_installed', '5': 'not_newer', '6': 'invalid_tag' };
+				return { started: rc == 0, reason: rc == 0 ? '' : (reasons[rc] || 'internal_error') };
+			}
+		},
 		startCoreUpdate: {
 			args: { force: false },
 			call: function(request) {

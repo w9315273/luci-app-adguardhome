@@ -18,6 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
         status = (t/'main/www/luci-static/resources/view/adguardhome/status.js').read_text()
         assert "var pluginVersion = 'v8.7.6-3';" in status
         assert f"var releaseRepo = '{repo}';" in status
+        assert (t/'main/usr/share/AdGuardHome/release-repo').read_text().strip() == repo
     assert not list((t/'main').rglob('*.lmo'))
     assert (t/'main/etc/init.d/AdGuardHome').stat().st_mode & 0o111
     assert (t/'lang/usr/lib/lua/luci/i18n/AdGuardHome.zh-cn.lmo').stat().st_size > 0

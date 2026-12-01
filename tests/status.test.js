@@ -34,7 +34,7 @@ function noticePage(storage, fetch, clock, lang = 'en') {
  let modal;
  const element = (tag, attrs, children) => {
   const classes = new Set();
-  const node = { tag, attrs, children, style: {}, classes,
+  const node = { tag, attrs, children, textContent: children, isConnected: true, style: {}, classes,
    classList: { toggle: (c, on) => on ? classes.add(c) : classes.delete(c), remove: c => classes.delete(c) },
    appendChild(child) { this.children.push(child); } };
   nodes.push(node);
@@ -45,8 +45,10 @@ function noticePage(storage, fetch, clock, lang = 'en') {
   source.replace("var pluginVersion = 'dev';", "var pluginVersion = 'v2.7.0-2';"));
  const view = makePage({ extend: x => x }, { declare(spec) {
   methods.push(spec.method);
+  if (spec.method === 'getPluginUpdate')
+   return async () => ({ state: 'idle', supported: true, installed: 'v2.7.0-2' });
   return async () => ({});
- } }, { add() {} }, element, x => x, new Map(), storage, {}, events, { documentElement: { lang } },
+ } }, { add() {}, remove() {} }, element, x => x, new Map(), storage, { hasViewPermission: () => true }, events, { documentElement: { lang } },
   { showModal(title, body) { modal = body; }, hideModal() { modal = null; } }, fetch, clock,
   (fn, ms) => { const id = Symbol(); timers.set(id, { fn, at: clock.now() + ms }); return id; },
   id => timers.delete(id));
@@ -58,7 +60,7 @@ function noticePage(storage, fetch, clock, lang = 'en') {
  };
 }
 
-test('跨页共享新版和已读标记, 弹窗只提供发布说明和取消', async () => {
+test('跨页共享新版和已读标记, 弹窗提供对应语言的摘要和更新操作', async () => {
  let now = 0, requests = 0, finish;
  const clock = { now: () => now }, entries = new Map();
  const storage = { getItem: k => entries.get(k), setItem: (k, v) => entries.set(k, v) };
@@ -83,18 +85,18 @@ test('跨页共享新版和已读标记, 弹窗只提供发布说明和取消', 
   assert.equal(page.badge.classes.has('agh-unread'), true);
  }
  first.badge.attrs.click();
- assert.deepEqual(first.modal[1].children, ['中文摘要']);
+ assert.equal(first.modal[1].textContent, '中文摘要');
  const seenKey = Array.from(entries.keys()).find(k => k.includes('seenRelease'));
  second.storageEvent(seenKey, entries.get(seenKey));
  assert.equal(second.badge.classes.has('agh-unread'), false);
  second.badge.attrs.click();
- assert.deepEqual(second.modal[1].children, ['English summary']);
- const actions = second.modal[2].children;
- assert.deepEqual(actions.map(n => n.children), ['View release notes', 'Cancel']);
+ assert.equal(second.modal[1].textContent, 'English summary');
+ const actions = second.modal[3].children;
+ assert.deepEqual(actions.map(n => n.children), ['View release notes', 'Cancel', 'Update']);
  assert.equal(actions[0].attrs.href, 'https://github.com/w9315273/luci-app-adguardhome/releases/tag/v2.8.0-1');
  actions[1].attrs.click();
  assert.equal(second.modal, null);
- assert.deepEqual(second.methods, ['getCoreInfo', 'list', 'getRedirectStatus']);
+ assert.deepEqual(second.methods, ['getCoreInfo', 'list', 'getRedirectStatus', 'getPluginUpdate', 'startPluginUpdate']);
 
  now = 3600000;
  second.wake();
@@ -127,6 +129,81 @@ test('中断后按剩余冷却时间重试, 禁用浏览器存储时也限制请
   now += 3599999; page.wake(); await flush();
   assert.equal(requests, 2);
  }
+});
+
+test('插件自升级限制, 失败重试, 切页恢复以及 rpcd 重载后确认安装', async () => {
+ const release = { tag: 'v3.0.0-1' };
+ const status = { state: 'idle', target: '', reason: '', supported: true, installed: 'v2.7.0-3' };
+ const session = new Map(), starts = [], clock = { now: () => time };
+ let writable = true, offline = false, reloads = 0, time = 10000, packages = [], packageChecks = 0;
+ const rpc = { declare: spec => spec.method === 'startPluginUpdate' ? async tag => {
+  starts.push(tag);
+  Object.assign(status, { state: 'downloading', target: tag, reason: '' });
+  return { started: true };
+ } : async () => {
+  if (offline) throw Error('rpcd unavailable');
+  return { ...status };
+ } };
+ function loadPage() {
+  const polls = new Set(), nodes = [];
+  const element = (tag, attrs, text) => {
+   const node = { ...attrs, textContent: text, isConnected: true };
+   nodes.push(node);
+   return node;
+  };
+  const open = new Function('rpc', 'E', 'L', 'document', 'window', '_', 'ui', 'poll', 'sessionStorage', 'Date', 'fs',
+   source.slice(0, source.indexOf('return baseclass.extend({')) + 'return showPluginUpdate;')(
+   rpc, element, { hasViewPermission: () => writable }, { documentElement: { lang: 'en' } },
+   { location: { reload: () => reloads++ } }, text => text, { showModal() {}, hideModal() {} },
+   { add: fn => polls.add(fn), remove: fn => polls.delete(fn) },
+   { setItem: (key, value) => session.set(key, value), removeItem: key => session.delete(key) }, clock,
+   { exec_direct: async (path, args, format) => {
+    assert.equal(path, '/usr/libexec/package-manager-call'); assert.deepEqual(args, ['list-installed']);
+    assert.equal(format, 'json'); packageChecks++; return packages;
+   } });
+  return { open: resume => open(release, resume), tick: () => Promise.all(Array.from(polls, fn => fn())),
+   get update() { return nodes.findLast(n => n.class === 'btn cbi-button-action'); },
+   get close() { return nodes.findLast(n => n.class === 'btn'); },
+   get feedback() { return nodes.findLast(n => n.role === 'status').textContent; }, polls };
+ }
+ let h = loadPage();
+ for (const [supported, installed, permission] of [[false, '', true], [true, '', true], [true, 'v2.7.0-3', false],
+   [true, release.tag, true]]) {
+  Object.assign(status, { supported, installed }); writable = permission;
+  h.open(false); await flush(); assert.equal(h.update.disabled, true); assert.equal(h.polls.size, 0);
+  await h.update.click(); assert.equal(starts.length, 0); h.close.click();
+ }
+ Object.assign(status, { supported: true, installed: 'v2.7.0-3' }); writable = true;
+ h.open(false); await flush(); assert.equal(h.update.disabled, false);
+ await Promise.all([h.update.click(), h.update.click()]);
+ assert.deepEqual(starts, [release.tag]); assert.equal(h.update.disabled, true);
+ assert.match(h.feedback, /Downloading/); assert.equal(session.size, 1);
+ Object.assign(status, { state: 'failure', reason: 'download_failed' });
+ await h.tick(); assert.match(h.feedback, /router could not download/); assert.equal(h.update.textContent, 'Retry');
+ await h.update.click(); assert.deepEqual(starts, [release.tag, release.tag]);
+ h.close.click(); assert.equal(session.size, 1);
+ h = loadPage(); h.open(true); await flush(); offline = true;
+ await h.tick(); assert.match(h.feedback, /Reconnecting/); assert.equal(reloads, 0);
+ offline = false; status.state = 'installing'; await h.tick();
+ assert.match(h.feedback, /Installing/); assert.equal(reloads, 0);
+ status.installed = release.tag; await h.tick();
+ assert.equal(reloads, 0, '安装期间仍需等待后端完成全部软件包校验');
+ status.state = 'success'; await h.tick(); assert.equal(reloads, 1); assert.equal(session.size, 0);
+
+ h = loadPage(); offline = true; h.open(false); await flush();
+ time += 60000; await h.tick(); assert.equal(h.polls.size, 0);
+ assert.equal(h.update.textContent, 'Reload page'); assert.equal(reloads, 1);
+ await h.update.click(); assert.equal(reloads, 2); assert.equal(starts.length, 2);
+
+ h = loadPage(); h.open(true); await flush();
+ assert.equal(h.update.textContent, 'Reload page'); assert.equal(h.update.disabled, false);
+ const previousChecks = packageChecks;
+ await h.tick(); assert.equal(packageChecks, previousChecks);
+ packages = [{ name: 'luci-app-adguardhome-tk', version: '3.0.0-r1' },
+  { name: 'luci-i18n-adguardhome-tk-zh-cn', version: '2.7.0-r3' }];
+ time += 10000; await h.tick(); assert.equal(reloads, 2);
+ packages[1].version = '3.0.0-r1';
+ time += 10000; await h.tick(); assert.equal(reloads, 3); assert.equal(h.polls.size, 0);
 });
 
 test('状态栏使用插件自己的核心译名', async () => {

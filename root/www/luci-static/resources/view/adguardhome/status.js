@@ -1,5 +1,6 @@
 'use strict';
 'require baseclass';
+'require fs';
 'require poll';
 'require rpc';
 'require ui';
@@ -28,6 +29,14 @@ var callRedirectStatus = rpc.declare({
 	method: 'getRedirectStatus',
 	expect: { '': {} },
 	reject: true
+});
+
+var callPluginUpdate = rpc.declare({
+	object: 'luci.adguardhome', method: 'getPluginUpdate', expect: { '': {} }, reject: true
+});
+
+var callStartPluginUpdate = rpc.declare({
+	object: 'luci.adguardhome', method: 'startPluginUpdate', params: ['tag'], expect: { '': {} }, reject: true
 });
 
 function versionParts(tag) {
@@ -93,18 +102,217 @@ async function checkPluginRelease() {
 	return cooldown;
 }
 
-function showReleaseNotes(release) {
-	ui.showModal(_('LuCI plugin update available'), [
-		E('div', { 'class': 'agh-release-versions' }, [
-			E('span', {}, pluginVersion), E('span', { 'aria-hidden': 'true' }, '→'), E('strong', {}, release.tag)
-		]),
-		E('p', { 'class': 'agh-release-summary' }, [releaseSummary(release.body || '')]),
-		E('div', { 'class': 'right agh-release-actions' }, [
-			E('a', { 'href': repositoryURL + '/releases/tag/' + release.tag,
-				'target': '_blank', 'rel': 'noopener noreferrer' }, _('View release notes')),
-			E('button', { 'type': 'button', 'class': 'btn', 'click': function() { ui.hideModal(); } }, _('Cancel'))
-		])
-	], 'agh-release-dialog');
+function pendingPluginUpdate(tag) {
+	var key = 'adguardhome.pendingPluginUpdate.' + releaseRepo;
+	try {
+		if (tag)
+			sessionStorage.setItem(key, tag);
+		else if (tag === null)
+			sessionStorage.removeItem(key);
+		else
+			return sessionStorage.getItem(key);
+	} catch (e) {}
+}
+
+function pluginUpdateError(reason) {
+	return {
+		unsupported: _('Plugin updates require the apk package manager.'),
+		not_installed: _('The plugin package was not found on this router.'),
+		not_newer: _('Already up to date'),
+		busy: _('Another update is running. Try again when it finishes.'),
+		download_failed: _('The router could not download the update. Check its network connection and try again.'),
+		asset_missing: _('The release is missing a required package.'),
+		digest_missing: _('The release is missing a required SHA-256 digest.'),
+		checksum_failed: _('Package verification failed.'),
+		install_failed: _('The package manager could not install the update.'),
+		version_mismatch: _('The package name or version does not match the release.'),
+		interrupted: _('The plugin update was interrupted.'),
+		package_changed: _('The installed packages changed during the update. Try again.')
+	}[reason] || _('Unable to update the plugin.');
+}
+
+var openUpdateDialog = null;
+
+async function targetPackagesInstalled(tag) {
+	// 旧发布包可能不提供自升级 RPC, 此时使用系统软件包页面的只读接口.
+	var packages = await fs.exec_direct('/usr/libexec/package-manager-call', ['list-installed'], 'json');
+	if (!Array.isArray(packages))
+		return false;
+	var version = tag.slice(1).replace('-', '-r');
+	var main = packages.find(function(pkg) { return pkg.name === 'luci-app-adguardhome-tk'; });
+	var lang = packages.find(function(pkg) { return pkg.name === 'luci-i18n-adguardhome-tk-zh-cn'; });
+	return !!main && main.version === version && (!lang || lang.version === version);
+}
+
+function showPluginUpdate(release, resume) {
+	if (openUpdateDialog) {
+		openUpdateDialog(release);
+		return;
+	}
+	var tag = release.tag;
+	var tracking = !!resume, starting = false, reading = false, visible = false;
+	var firstDisconnect = 0, reloadOffered = false, startError = '';
+	var nextPackageCheck = 0;
+	var installed = E('span', {}, pluginVersion);
+	var feedback = E('p', { 'class': 'agh-release-progress', 'role': 'status' });
+	var cancel = E('button', { 'type': 'button', 'class': 'btn', 'click': close }, _('Cancel'));
+	var update = E('button', { 'type': 'button', 'class': 'btn cbi-button-action', 'disabled': true,
+		'click': start }, _('Update'));
+	var summary = E('p', { 'class': 'agh-release-summary' });
+	var body = [E('div', { 'class': 'agh-release-versions' }, [
+		installed, E('span', { 'aria-hidden': 'true' }, '→'), E('strong', {}, tag)
+	]), summary, feedback];
+	body.push(E('div', { 'class': 'right agh-release-actions' }, [
+		E('a', { 'href': repositoryURL + '/releases/tag/' + tag,
+			'target': '_blank', 'rel': 'noopener noreferrer' }, _('View release notes')),
+		cancel, update
+	]));
+
+	function open(details) {
+		if (details.tag === tag)
+			summary.textContent = releaseSummary(details.body || '');
+		visible = true;
+		ui.showModal(_('LuCI plugin update available'), body, 'agh-release-dialog');
+		poll.add(refresh, 2);
+		refresh();
+	}
+
+	function close() {
+		visible = false;
+		ui.hideModal();
+		if (!tracking) {
+			openUpdateDialog = null;
+			poll.remove(refresh);
+		}
+	}
+
+	function finish() {
+		tracking = false;
+		pendingPluginUpdate(null);
+		poll.remove(refresh);
+		window.location.reload();
+	}
+
+	function paint(info) {
+		var phase = {
+			downloading: _('Downloading packages on the router...'),
+			verifying: _('Verifying packages...'),
+			installing: _('Installing packages...')
+		}[info.state];
+		var sameTarget = info.target === tag;
+		var failed = sameTarget && info.state === 'failure';
+		if (info.installed)
+			installed.textContent = info.installed;
+		if (tracking && sameTarget && info.state === 'success' && info.installed === tag) {
+			finish();
+			return;
+		}
+		if (phase && sameTarget) {
+			startError = '';
+			tracking = true;
+			pendingPluginUpdate(tag);
+		} else if (tracking) {
+			if (sameTarget && info.state === 'success')
+				startError = pluginUpdateError('version_mismatch');
+			else if (info.state === 'idle' && !startError)
+				startError = pluginUpdateError('interrupted');
+			tracking = false;
+			pendingPluginUpdate(null);
+		}
+		var unavailable = !info.supported ? 'unsupported' : !info.installed ? 'not_installed' :
+			!isNewer(tag, info.installed) ? 'not_newer' : '';
+		cancel.textContent = phase ? _('Close') : _('Cancel');
+		update.disabled = !!phase || !!unavailable || !L.hasViewPermission();
+		update.textContent = failed || startError ? _('Retry') : _('Update');
+		feedback.textContent = phase ? (sameTarget ? phase : pluginUpdateError('busy')) :
+			startError || (failed ? pluginUpdateError(info.reason) : unavailable ? pluginUpdateError(unavailable) : '');
+		if (!phase) {
+			poll.remove(refresh);
+			if (!visible)
+				openUpdateDialog = null;
+		}
+	}
+
+	async function refresh() {
+		if (visible && !feedback.isConnected)
+			visible = false;
+		if (!visible && !tracking) {
+			poll.remove(refresh);
+			return;
+		}
+		if (starting || reading)
+			return;
+		reading = true;
+		try {
+			var info = await callPluginUpdate();
+			firstDisconnect = 0;
+			nextPackageCheck = 0;
+			reloadOffered = false;
+			if (visible || tracking)
+				paint(info);
+		} catch (e) {
+			if (!visible && !tracking)
+				return;
+			reloadOffered = true;
+			update.disabled = false;
+			update.textContent = _('Reload page');
+			feedback.textContent = tracking ? _('Reconnecting to the router...') : _('Unable to read plugin update status.');
+			firstDisconnect = firstDisconnect || Date.now();
+			if (tracking && Date.now() >= nextPackageCheck) {
+				nextPackageCheck = Date.now() + 10000;
+				if (await targetPackagesInstalled(tag).catch(function() { return false; })) {
+					finish();
+					return;
+				}
+			}
+			if (Date.now() - firstDisconnect >= 60000) {
+				poll.remove(refresh);
+				pendingPluginUpdate(null);
+				tracking = false;
+				feedback.textContent = _('Unable to confirm the installed version. Reload the page to check.');
+				if (!visible)
+					openUpdateDialog = null;
+			}
+		} finally {
+			reading = false;
+		}
+	}
+
+	async function start() {
+		if (update.disabled || starting)
+			return;
+		if (reloadOffered) {
+			window.location.reload();
+			return;
+		}
+		starting = true;
+		update.disabled = true;
+		cancel.textContent = _('Close');
+		feedback.textContent = _('Starting plugin update...');
+		startError = '';
+		tracking = true;
+		pendingPluginUpdate(tag);
+		try {
+			var result = await callStartPluginUpdate(tag);
+			if (!result.started)
+				startError = pluginUpdateError(result.reason);
+		} catch (e) {
+			// rpcd 可能在安装时重载, 通过任务状态确认启动结果.
+			startError = _('Unable to confirm that the plugin update started.');
+		} finally {
+			starting = false;
+		}
+		poll.add(refresh, 2);
+		await refresh();
+	}
+
+	openUpdateDialog = open;
+	if (resume) {
+		poll.add(refresh, 2);
+		refresh();
+	} else {
+		open(release);
+	}
 }
 
 function getReleaseBadge(badgeStyle) {
@@ -119,10 +327,20 @@ function getReleaseBadge(badgeStyle) {
 			seenTag = release.tag;
 			button.classList.remove('agh-unread');
 			try { localStorage.setItem(seenReleaseKey, seenTag); } catch (e) {}
-			showReleaseNotes(release);
+			showPluginUpdate(release, false);
 		} }, _('New version'));
 	button.style.display = 'none';
 	releaseBadge = button;
+
+	var pendingTag = pendingPluginUpdate();
+	if (isNewer(pendingTag, pluginVersion)) {
+		release = { tag: pendingTag };
+		button.style.display = 'inline-flex';
+		button.classList.toggle('agh-unread', seenTag !== pendingTag);
+		showPluginUpdate(release, true);
+	} else if (pendingTag) {
+		pendingPluginUpdate(null);
+	}
 
 	async function refresh() {
 		if (checking)
@@ -130,7 +348,11 @@ function getReleaseBadge(badgeStyle) {
 		checking = true;
 		try {
 			var entry = await checkPluginRelease();
-			release = entry.release && isNewer(entry.release.tag, pluginVersion) ? entry.release : null;
+			var pending = pendingPluginUpdate();
+			if (isNewer(pending, pluginVersion))
+				release = entry.release && entry.release.tag === pending ? entry.release : { tag: pending };
+			else
+				release = entry.release && isNewer(entry.release.tag, pluginVersion) ? entry.release : null;
 			button.style.display = release ? 'inline-flex' : 'none';
 			button.classList.toggle('agh-unread', !!release && seenTag !== release.tag);
 			clearTimeout(timer);

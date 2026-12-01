@@ -64,7 +64,7 @@ endef
 define Package/luci-app-adguardhome-tk/install
 	cp -pR ./root/* $(1)/
 	sh ./scripts/stamp-release.sh $(1)/www/luci-static/resources/view/adguardhome/status.js \
-		"v$(PKG_VERSION)-$(PKG_RELEASE)"
+		"v$(PKG_VERSION)-$(PKG_RELEASE)" $(1)/usr/share/AdGuardHome/release-repo
 endef
 
 define Package/luci-i18n-adguardhome-tk-zh-cn/install

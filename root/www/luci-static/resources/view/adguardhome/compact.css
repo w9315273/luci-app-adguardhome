@@ -418,6 +418,11 @@
 	flex: none;
 	margin: 0;
 }
+.agh-release-actions > button:disabled {
+	filter: grayscale(1);
+	cursor: not-allowed;
+}
+.agh-release-progress:empty,
 .agh-release-summary:empty {
 	display: none;
 }

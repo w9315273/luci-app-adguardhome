@@ -616,8 +616,77 @@ msgstr "无法应用详细日志设置"
 msgid "New version"
 msgstr "新版本"
 
+msgid "Update"
+msgstr "更新"
+
 msgid "View release notes"
 msgstr "查看发布说明"
 
 msgid "LuCI plugin update available"
 msgstr "LuCI 插件有新版本"
+
+msgid "Plugin updates require the apk package manager."
+msgstr "插件更新需要 apk 包管理器."
+
+msgid "The plugin package was not found on this router."
+msgstr "未检测到已安装的插件包."
+
+msgid "Another update is running. Try again when it finishes."
+msgstr "其他更新任务正在运行, 请稍后重试."
+
+msgid "The router could not download the update. Check its network connection and try again."
+msgstr "路由器下载失败, 请检查路由器的网络连接后重试."
+
+msgid "The release is missing a required package."
+msgstr "此版本缺少所需的软件包."
+
+msgid "The release is missing a required SHA-256 digest."
+msgstr "此版本缺少软件包的 SHA-256 摘要."
+
+msgid "Package verification failed."
+msgstr "软件包校验失败."
+
+msgid "The package manager could not install the update."
+msgstr "包管理器安装更新失败."
+
+msgid "The package name or version does not match the release."
+msgstr "软件包名称或版本与目标发布不符."
+
+msgid "The plugin update was interrupted."
+msgstr "插件更新已中断."
+
+msgid "The installed packages changed during the update. Try again."
+msgstr "更新期间已安装的软件包发生变更, 请重试."
+
+msgid "Unable to update the plugin."
+msgstr "无法更新插件."
+
+msgid "Downloading packages on the router..."
+msgstr "路由器正在下载软件包..."
+
+msgid "Verifying packages..."
+msgstr "正在校验软件包..."
+
+msgid "Installing packages..."
+msgstr "正在安装软件包..."
+
+msgid "Starting plugin update..."
+msgstr "正在启动插件更新..."
+
+msgid "Reconnecting to the router..."
+msgstr "正在重新连接路由器..."
+
+msgid "Unable to read plugin update status."
+msgstr "无法读取插件更新状态."
+
+msgid "Unable to confirm that the plugin update started."
+msgstr "无法确认插件更新是否已启动."
+
+msgid "Reload page"
+msgstr "刷新页面"
+
+msgid "Unable to confirm the installed version. Reload the page to check."
+msgstr "无法确认已安装的版本, 请刷新页面查看."
+
+msgid "Retry"
+msgstr "重试"
