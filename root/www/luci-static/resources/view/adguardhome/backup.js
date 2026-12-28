@@ -57,6 +57,28 @@ return view.extend({
 			restore_failed: _('Restore failed'),
 			delete_failed: _('Delete failed')
 		};
+		var details = {
+			core_directory: _('The executable path points to a directory.', 'Core update log'),
+			core_changed: _('The installed core changed. Try again.', 'Core update log'),
+			yaml_changed: _('The YAML configuration changed. Try again.', 'Core update log'),
+			no_core: _('No working core is available to back up.', 'Core update log'),
+			no_yaml: _('No readable YAML configuration is available to back up.', 'Core update log'),
+			yaml_unreadable: _('The configured YAML file is not readable.', 'Core update log'),
+			workdir_failed: _('Unable to prepare the configured working directory.', 'Core update log'),
+			yaml_invalid: _('YAML configuration validation failed.', 'Core update log'),
+			target_yaml_invalid: _('The target core could not validate the current YAML configuration.', 'Core update log'),
+			restore_pair: _('The backup core could not validate the current YAML configuration. Try restoring both.', 'Core update log'),
+			rolled_back: _('The previous files were restored.', 'Core update log'),
+			pending_restore: _('Finish recovering the interrupted restore before deleting a backup.', 'Core update log'),
+			backup_unavailable: _('The selected backup is unavailable.', 'Core update log'),
+			core_checksum: _('Local core backup checksum verification failed.', 'Core update log'),
+			yaml_checksum: _('YAML backup checksum verification failed.', 'Core update log'),
+			backup_version: _('The backup could not run or reported an unexpected version.', 'Core update log'),
+			delete_failed: _('Failed to delete the selected backup.', 'Core update log'),
+			yaml_skipped: _('YAML validation skipped: no core is installed.', 'Core update log'),
+			prune_auto: _('Could not prune the oldest automatic backup.', 'Core update log'),
+			prune_manual: _('Could not prune the oldest manual backup.', 'Core update log')
+		};
 		var components = {
 			core: {
 				create: _('Create core backup'),
@@ -190,14 +212,17 @@ return view.extend({
 				}
 				empty.hidden = entries.length > 0;
 				var text = errorLabels[result.state] || '';
-				if (result.detail)
+				var warnings = result.warnings || [];
+				if (text && details[result.reason])
+					text += ': ' + details[result.reason];
+				else if (result.detail)
 					text += (text ? ': ' : '') + _(result.detail, 'Core update log');
 				if (actionError)
 					text = actionError + (text ? ' ' + text : '');
-				for (var warning of result.warnings || [])
-					text += (text ? ' ' : '') + _(warning, 'Core update log');
+				for (var warning of warnings)
+					text += (text ? ' ' : '') + (details[warning] || _(warning, 'Core update log'));
 				if (result.state !== 'running') {
-					if (!result.core_exists && result.detail !== 'YAML validation skipped: no core is installed.')
+					if (!result.core_exists && !result.detail && !warnings.includes('yaml_skipped'))
 						text += (text ? ' ' : '') + _('No core is installed. YAML backups and restores will skip validation.');
 					if (!result.config_exists)
 						text += (text ? ' ' : '') + components.config.missing;

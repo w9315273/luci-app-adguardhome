@@ -56,6 +56,30 @@ function localizeUpdateLog(log) {
 	}).join('\n');
 }
 
+function updateProgress(result) {
+	if (result.phase === 'downloading') {
+		var label = _('Downloading', 'Core update log');
+		var bytes = Math.max(0, Number(result.downloaded) || 0);
+		var total = Number(result.total) || 0;
+		if (!bytes && !total)
+			return label + '...';
+		var unit = Math.max(bytes, total) < 1048576 ? 1024 : 1048576;
+		var suffix = unit === 1024 ? ' KiB' : ' MiB';
+		var progress = label + ' ' + (bytes / unit).toFixed(1);
+		if (total <= 0)
+			return progress + suffix;
+		var percent = Math.min(100, Math.floor(100 * bytes / total));
+		return progress + ' / ' + (total / unit).toFixed(1) + suffix + ' (' + percent + '%)';
+	}
+	return {
+		checking: _('Check...'),
+		verifying: _('Verifying core...'),
+		backing_up: _('Backing up core and YAML...'),
+		installing: _('Installing core...'),
+		restarting: _('Restarting service...')
+	}[result.phase] || '';
+}
+
 return view.extend({
 	handleSaveApply: function(ev, mode) {
 		var target = {
@@ -177,7 +201,13 @@ return view.extend({
 
 
 		return m.render().then(function(node) {
-			var sharedStatus = status.render();
+			var packageNote = E('div', { 'class': 'cbi-value-description agh-core-package' });
+			var sharedStatus = status.render(function(info) {
+				var manager = info.package_manager;
+				packageNote.textContent = manager === 'apk' || manager === 'opkg'
+					? _('This core is managed by %s. Updating it here leaves the recorded package version unchanged.').replace('%s', manager)
+					: '';
+			});
 			self.sharedStatus = sharedStatus;
 
 			var updateButton = E('button', {
@@ -189,7 +219,7 @@ return view.extend({
 			var uploadButton = E('button', {
 				'class': 'btn cbi-button', 'type': 'button'
 			}, _('Upload core'));
-			var updateMessage = E('span', {}, '');
+			var updateMessage = E('span', { 'class': 'agh-update-status', 'role': 'status' }, '');
 			var fileInput = E('input', { 'class': 'cbi-input-file', 'type': 'file', 'aria-label': _('Core file') });
 			var fileError = E('p', { 'role': 'alert' });
 			var digestInput = E('input', {
@@ -213,7 +243,7 @@ return view.extend({
 				E('div', { 'class': 'cbi-value-title' }, _('Upgrade Core')),
 				E('div', { 'class': 'cbi-value-field' }, E('div', { 'class': 'agh-update-content' }, [
 					E('div', { 'class': 'agh-toolbar' }, [updateButton, forceButton, uploadButton, updateMessage]),
-					logOptions, updateLog
+					packageNote, logOptions, updateLog
 				]))
 			]);
 			var lastLog = '';
@@ -279,7 +309,9 @@ return view.extend({
 
 				setBusy(state === 'running');
 				if (state === 'running' || updateFinishedHere) {
-					updateMessage.textContent = messages[state] || '';
+					updateMessage.textContent = state === 'running' ? updateProgress(result) : messages[state] || '';
+					if (state === 'failure' && result.reason === 'target_yaml_invalid')
+						updateMessage.textContent += ': ' + _('The target core could not validate the current YAML configuration.', 'Core update log');
 					lastLog = localizeUpdateLog(result.log || '');
 					logOptions.style.display = lastLog ? 'inline-flex' : 'none';
 					updateLog.style.display = lastLog ? 'block' : 'none';
@@ -399,7 +431,16 @@ return view.extend({
 			});
 			updateButton.addEventListener('click', function() { return startUpdate(false); });
 			forceButton.addEventListener('click', function() { return startUpdate(true); });
-			poll.add(refreshUpdate, 3);
+			// 空闲时保持原来的 3 秒间隔, 仅在任务进行中每秒读取下载进度.
+			var skipIdle = 0;
+			poll.add(function() {
+				if (!activeUpdate && skipIdle > 0) {
+					skipIdle--;
+					return;
+				}
+				skipIdle = activeUpdate ? 0 : 2;
+				return refreshUpdate();
+			}, 1);
 			var settingsCard = node.querySelector('.cbi-section');
 			var settingsFields = settingsCard.querySelector('.cbi-section-node') || settingsCard;
 			settingsFields.appendChild(updatePanel);

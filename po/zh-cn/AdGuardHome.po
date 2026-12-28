@@ -213,6 +213,21 @@ msgstr "无法启动更新"
 msgid "Update status unavailable"
 msgstr "更新状态不可用"
 
+msgid "This core is managed by %s. Updating it here leaves the recorded package version unchanged."
+msgstr "此核心由 %s 管理, 在这里更新不会改变软件包记录的版本号."
+
+msgid "Verifying core..."
+msgstr "正在校验核心..."
+
+msgid "Backing up core and YAML..."
+msgstr "正在备份核心和 YAML 配置..."
+
+msgid "Installing core..."
+msgstr "正在安装核心..."
+
+msgid "Restarting service..."
+msgstr "正在重启服务..."
+
 msgctxt "Core update log"
 msgid "Checking for core updates..."
 msgstr "开始检查更新, 请耐心等待 ..."
@@ -370,6 +385,10 @@ msgid "The installed core changed. Try again."
 msgstr "当前核心已变更, 请重试."
 
 msgctxt "Core update log"
+msgid "The YAML configuration changed. Try again."
+msgstr "YAML 配置已变更, 请重试."
+
+msgctxt "Core update log"
 msgid "No working core is available to back up."
 msgstr "没有可供备份的可运行核心."
 
@@ -384,6 +403,14 @@ msgstr "未安装核心, 已跳过 YAML 配置校验."
 msgctxt "Core update log"
 msgid "YAML configuration validation failed."
 msgstr "YAML 配置校验失败."
+
+msgctxt "Core update log"
+msgid "The target core could not validate the current YAML configuration."
+msgstr "当前 YAML 配置未通过目标核心的校验."
+
+msgctxt "Core update log"
+msgid "The backup core could not validate the current YAML configuration. Try restoring both."
+msgstr "当前 YAML 配置未通过备份核心的校验. 可尝试同时恢复核心和配置."
 
 msgctxt "Core update log"
 msgid "Failed to save the core and YAML backup."
@@ -566,10 +593,19 @@ msgid "Core is missing; configuration cannot be validated before saving."
 msgstr "核心文件不存在，保存前无法校验配置。"
 
 msgid "Saved without validation (core missing)."
-msgstr "已保存，但因核心文件不存在而未校验。"
+msgstr "已保存, 未安装核心, 已跳过校验."
 
 msgid "Configuration validation failed."
-msgstr "配置校验失败。"
+msgstr "配置校验失败."
+
+msgid "Service reload failed. Reload the configuration to check the saved changes."
+msgstr "服务重载失败. 请重新载入配置, 确认已保存的更改."
+
+msgid "Discard unsaved YAML changes?"
+msgstr "放弃尚未保存的 YAML 修改?"
+
+msgid "Save or reload your YAML changes before changing the password."
+msgstr "YAML 有未保存的修改. 请先保存或重新载入配置, 再修改密码."
 
 msgid "Service reload failed; previous config restored."
 msgstr "服务重载失败，已恢复原配置。"
@@ -577,8 +613,8 @@ msgstr "服务重载失败，已恢复原配置。"
 msgid "Restore failed; backup at"
 msgstr "恢复失败，备份文件位于"
 
-msgid "Config changed on disk; reload before saving."
-msgstr "磁盘上的配置已变化，请重新读取后再保存。"
+msgid "Config changed on disk. Copy any edits you want to keep before reloading."
+msgstr "磁盘上的配置已变化. 请先复制需要保留的修改, 再重新载入配置."
 
 msgid "Unable to read runtime log"
 msgstr "无法读取运行日志"

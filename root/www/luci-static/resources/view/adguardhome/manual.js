@@ -13,7 +13,7 @@ var callManualConfig = rpc.declare({
 var callSetManualConfig = rpc.declare({
 	object: 'luci.adguardhome',
 	method: 'setManualConfig',
-	params: [ 'content' ],
+	params: [ 'content', 'revision' ],
 	expect: { '': {} },
 	reject: true
 });
@@ -21,7 +21,7 @@ var callSetManualConfig = rpc.declare({
 var callChangeWebPassword = rpc.declare({
 	object: 'luci.adguardhome',
 	method: 'changeWebPassword',
-	params: [ 'hash' ],
+	params: [ 'hash', 'revision' ],
 	expect: { '': {} },
 	reject: true
 });
@@ -97,9 +97,9 @@ return view.extend({
 	render: function(initial) {
 		var sharedStatus = status.render();
 		var config = initial;
-		var showingTemplate = false;
+		var readonly = !L.hasViewPermission();
 		var editor;
-		var message = E('span', { 'style': 'margin-left:0.8em;' }, '');
+		var message = E('span', { 'role': 'status' }, '');
 		var configArea = E('textarea', {
 			'class': 'cbi-input-textarea',
 			'rows': 20,
@@ -123,81 +123,136 @@ return view.extend({
 		var passwordButton = E('button', {
 			'class': 'btn cbi-button cbi-button-apply', 'type': 'button'
 		}, _('Change password'));
-		var passwordMessage = E('span', { 'style': 'margin-left:0.8em;' }, '');
+		var passwordMessage = E('span', { 'role': 'status' }, '');
 		var passwordPanel = E('div', { 'class': 'agh-toolbar agh-password-controls' }, [
 			E('label', { 'for': 'agh-web-password' }, _('Change browser management password')),
 			passwordInput, passwordButton, passwordMessage
 		]);
 
-		function showConfig() {
-			var content = showingTemplate ? config.template : config.content;
+		function setBusy(busy) {
+			var locked = busy || readonly || !config.revision;
+			reloadButton.disabled = busy;
+			saveButton.disabled = configArea.readOnly = locked;
+			templateButton.disabled = locked || !config.template;
+			passwordInput.disabled = passwordButton.disabled = locked || config.source !== 'current';
 			if (editor)
-				editor.setValue(content);
-			else
-				configArea.value = content;
-			templateButton.disabled = !config.template;
+				editor.setOption('readOnly', locked);
+		}
+
+		function content() {
+			return editor ? editor.getValue() : configArea.value;
+		}
+
+		function dirty() {
+			return content() !== (config.content || '').replace(/\r\n?/g, '\n');
+		}
+
+		function showConfig(text, reset) {
+			if (editor) {
+				editor.setValue(text);
+				// 重新载入后撤销栈不能带回旧密码或旧配置.
+				if (reset)
+					editor.clearHistory();
+			} else
+				configArea.value = text;
+		}
+
+		function refreshConfig() {
+			return callManualConfig().then(function(result) {
+				if (!result.revision || result.source === 'error')
+					throw new Error();
+				config = result;
+				showConfig(config.content, true);
+				message.textContent = '';
+				sharedStatus.refresh();
+			}).catch(function() {
+				// 保留编辑区内容供复制, 直到重新取得与磁盘内容匹配的版本.
+				config.revision = null;
+				message.textContent = _('Unable to read config');
+			});
+		}
+
+		function failure(result, fallback) {
+			if (result.reason === 'conflict')
+				return _('Config changed on disk. Copy any edits you want to keep before reloading.');
+			if (result.reason === 'busy')
+				return _('Another core task is running. This operation did not start. Try again when it finishes.');
+			if (result.reason === 'reload_failed')
+				return _('Service reload failed. Reload the configuration to check the saved changes.');
+			if (result.reason === 'validation_failed')
+				return _('Configuration validation failed.') + (result.log ? ' ' + result.log : '');
+			return fallback;
+		}
+
+		function canDiscard() {
+			return !dirty() || window.confirm(_('Discard unsaved YAML changes?'));
 		}
 
 		templateButton.addEventListener('click', function() {
-			showingTemplate = true;
-			message.textContent = '';
-			showConfig();
+			if (!canDiscard())
+				return;
+			message.textContent = passwordMessage.textContent = '';
+			showConfig(config.template, false);
 		});
 		reloadButton.addEventListener('click', function() {
-			reloadButton.disabled = true;
-			message.textContent = '';
-			callManualConfig().then(function(result) {
-				config = result;
-				showingTemplate = false;
-				showConfig();
-			}).catch(function() {
-				message.textContent = _('Unable to read config');
-			}).then(function() {
-				reloadButton.disabled = false;
-			});
+			if (!canDiscard())
+				return;
+			setBusy(true);
+			passwordMessage.textContent = '';
+			return refreshConfig().finally(function() { setBusy(false); });
 		});
 		saveButton.addEventListener('click', function() {
-			var content = editor ? editor.getValue() : configArea.value;
-			saveButton.disabled = true;
+			setBusy(true);
+			passwordMessage.textContent = '';
 			message.textContent = _('Saving...');
-			callSetManualConfig(content).then(function(result) {
-				if (!result.saved)
-					throw new Error(result.log || result.reason || 'save failed');
-				config.content = content;
-				config.source = 'current';
-				showingTemplate = false;
-				message.textContent = _('Saved');
-			}).catch(function(error) {
-				message.textContent = error.message || _('Save failed');
-			}).then(function() {
-				saveButton.disabled = false;
-			});
+			return callSetManualConfig(content(), config.revision).then(function(result) {
+				if (!result.saved) {
+					message.textContent = failure(result, _('Save failed'));
+					return;
+				}
+				// 服务重载可能迁移 YAML, 保存成功后以实际落盘的版本为准.
+				return refreshConfig().then(function() {
+					if (config.revision)
+						message.textContent = result.validated === false ? _('Saved without validation (core missing).') : _('Saved');
+				});
+			}).catch(function() {
+				message.textContent = _('Save failed');
+			}).finally(function() { setBusy(false); });
 		});
 		passwordButton.addEventListener('click', function() {
+			message.textContent = '';
+			if (dirty()) {
+				passwordMessage.textContent = _('Save or reload your YAML changes before changing the password.');
+				return;
+			}
 			var password = passwordInput.value;
 			if (!password) {
 				passwordMessage.textContent = _('New password') + ' ' + _('is empty');
 				return;
 			}
 
-			passwordButton.disabled = true;
+			setBusy(true);
 			passwordMessage.textContent = _('Changing password...');
-			loadBcrypt().then(function(bcrypt) {
+			return loadBcrypt().then(function(bcrypt) {
 				var hash = bcrypt.hashSync(password);
 				password = null;
 				passwordInput.value = '';
-				return callChangeWebPassword(hash);
+				return callChangeWebPassword(hash, config.revision);
 			}).then(function(result) {
-				if (!result.changed)
-					throw new Error(result.reason || 'change failed');
+				if (!result.changed) {
+					passwordMessage.textContent = failure(result, _('Password change failed'));
+					return;
+				}
 				passwordMessage.textContent = _('Password changed');
+				return refreshConfig();
 			}).catch(function() {
 				passwordMessage.textContent = _('Password change failed');
-			}).then(function() {
-				passwordButton.disabled = false;
-			});
+			}).finally(function() { setBusy(false); });
 		});
-		showConfig();
+		showConfig(config.content || '', true);
+		setBusy(false);
+		if (!config.revision)
+			message.textContent = _('Unable to read config');
 
 		var page = E('div', {}, [
 			E('link', { 'rel': 'stylesheet', 'href': L.resource('view/adguardhome/compact.css') }),
@@ -213,6 +268,7 @@ return view.extend({
 		loadCodeMirror().then(function(CodeMirror) {
 			editor = CodeMirror.fromTextArea(configArea, {
 				mode: 'text/yaml',
+				readOnly: configArea.readOnly,
 				lineNumbers: true,
 				theme: 'dracula',
 				lineWrapping: true,
@@ -223,7 +279,6 @@ return view.extend({
 			// Twenty lines at 1.5em, plus CodeMirror's vertical content padding.
 			editor.setSize(null, 'calc(30em + 8px)');
 			editor.refresh();
-			showConfig();
 		}).catch(function() {
 			message.textContent = _('Unable to load editor');
 		});

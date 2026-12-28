@@ -1,7 +1,7 @@
 #!/usr/bin/ucode
 'use strict';
 
-import { stat, lstat, readlink, dirname, basename, open, popen, readfile, writefile, unlink, lsdir, mkdir, rmdir, rename } from 'fs';
+import { stat, lstat, readlink, realpath, chmod, dirname, basename, open, popen, readfile, writefile, unlink, lsdir, mkdir, rmdir, rename } from 'fs';
 import { cursor } from 'uci';
 import { timer } from 'uloop';
 
@@ -9,22 +9,51 @@ function shellQuote(value) {
 	return "'" + replace(value, /'/g, "'\\''") + "'";
 }
 
-function coreUpdateState() {
-	const path = '/var/run/AdGuardHome-update.state';
-	if (!stat(path))
-		return 'idle';
+const taskLock = '/var/lock/AdGuardHome-update.lock';
 
-	// 持读锁时读取最终状态, 避免把刚结束的任务误判为中途退出.
-	const proc = popen('/usr/bin/flock -s -n -E 2 /var/lock/AdGuardHome-update.lock /bin/cat ' + path, 'r');
-	if (!proc)
+function configuredPaths() {
+	const conf = cursor();
+	const binpath = conf.get('AdGuardHome', 'AdGuardHome', 'binpath') || '/usr/bin/AdGuardHome/AdGuardHome';
+	const workdir = conf.get('AdGuardHome', 'AdGuardHome', 'workdir') || '/usr/bin/AdGuardHome';
+	let configpath = conf.get('AdGuardHome', 'AdGuardHome', 'configpath') || '/etc/AdGuardHome.yaml';
+	conf.unload('AdGuardHome');
+	if (substr(configpath, 0, 1) != '/')
+		configpath = workdir + '/' + configpath;
+	return { binpath: binpath, workdir: workdir, configpath: configpath };
+}
+
+function coreTaskStatus() {
+	const path = '/var/run/AdGuardHome-update.state';
+	const result = { state: 'idle', warnings: [] };
+	if (!stat(path))
+		return result;
+
+	// 持共享锁读取最终结果. 任务异常退出留下的 running 不应一直锁住按钮.
+	const lock = open(taskLock, 'a');
+	if (!lock)
 		die('Unable to read core update state');
-	const state = trim(proc.read('all') || '');
-	const rc = proc.close();
-	if (rc == 2)
-		return 'running';
-	if (rc != 0)
-		die('Unable to read core update state');
-	return !state || state == 'running' ? 'failure' : state;
+	const busy = !lock.lock('sn');
+	const state = trim(readfile(path, 64) || '');
+	const fields = split(trim(readfile(path + '.info', 512) || ''), ' ');
+	lock.close();
+	// 手动改密和保存也会短暂持锁, 只有更新器发布的 running 才代表核心任务.
+	result.state = state == 'running' ? (busy ? 'running' : 'failure') : (state || 'failure');
+	if (fields[0] != result.state)
+		return result;
+
+	if (result.state == 'running') {
+		result.phase = fields[1] || '';
+		if (result.phase == 'downloading' && match(fields[2] || '', /^[A-Za-z0-9]{6}$/)) {
+			const file = '/tmp/AdGuardHome-update.' + fields[2] + '/core.tar.gz';
+			result.downloaded = lstat(file)?.size || 0;
+			result.total = match(fields[3] || '', /^[0-9]{1,15}$/) ? int(fields[3], 10) : 0;
+		}
+	} else {
+		if (fields[1] && fields[1] != '-')
+			result.reason = fields[1];
+		result.warnings = slice(fields, 2);
+	}
+	return result;
 }
 
 function backupRecord(path) {
@@ -35,12 +64,8 @@ function backupRecord(path) {
 }
 
 function getBackupHistory() {
-	const conf = cursor();
-	let path = conf.get('AdGuardHome', 'AdGuardHome', 'binpath') || '/usr/bin/AdGuardHome/AdGuardHome';
-	let config = conf.get('AdGuardHome', 'AdGuardHome', 'configpath') || '/etc/AdGuardHome.yaml';
-	if (substr(config, 0, 1) != '/')
-		config = (conf.get('AdGuardHome', 'AdGuardHome', 'workdir') || '/usr/bin/AdGuardHome') + '/' + config;
-	conf.unload('AdGuardHome');
+	const paths = configuredPaths();
+	let path = paths.binpath;
 
 	for (let i = 0; i < 40; i++) {
 		const target = readlink(path);
@@ -49,10 +74,10 @@ function getBackupHistory() {
 		path = substr(target, 0, 1) == '/' ? target : dirname(path) + '/' + target;
 	}
 
-	const result = {
-		state: coreUpdateState(), core_exists: stat(path)?.type == 'file',
-		config_exists: stat(config)?.type == 'file', entries: []
-	};
+	const result = coreTaskStatus();
+	result.core_exists = stat(path)?.type == 'file';
+	result.config_exists = stat(paths.configpath)?.type == 'file';
+	result.entries = [];
 	let automatic = 0, manualCores = 0, manualConfigs = 0;
 	const dir = path + '.backups';
 	if (lstat(dir)?.type == 'directory') {
@@ -97,36 +122,12 @@ function getBackupHistory() {
 	}
 
 	sort(result.entries, (a, b) => b.created - a.created || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
-	const failed = result.state == 'backup_failed' || result.state == 'restore_failed' ||
-		result.state == 'restore_start_failed' || result.state == 'delete_failed';
-	const pruneAuto = 'Could not prune the oldest automatic backup.';
-	const pruneManual = 'Could not prune the oldest manual backup.';
-	let warnAuto = automatic > 3, warnManual = manualCores > 5 || manualConfigs > 5;
-	if (failed || result.state == 'rollback_failed' || result.state == 'backed_up' || result.state == 'restored' ||
-	    result.state == 'finished' || result.state == 'start_failed' || result.state == 'failure') {
-		const lines = split(trim(readfile('/tmp/AdGuardHome_update.log', 131072) || ''), '\n');
-		const invalid = 'YAML configuration validation failed.';
-		const workdir = 'Unable to prepare the configured working directory.';
-		const skipped = 'YAML validation skipped: no core is installed.';
-		const pendingDelete = 'Finish recovering the interrupted restore before deleting a backup.';
-		if (failed) {
-			result.detail = lines[length(lines) - 1];
-			for (let detail in [workdir, invalid])
-				if (index(lines, detail) >= 0) {
-					result.detail = detail;
-					break;
-				}
-		} else if (result.state == 'rollback_failed' && index(lines, pendingDelete) >= 0)
-			result.detail = pendingDelete;
-		else if (index(lines, skipped) >= 0)
-			result.detail = skipped;
-		warnAuto = warnAuto || index(lines, pruneAuto) >= 0;
-		warnManual = warnManual || index(lines, pruneManual) >= 0;
-	}
+	// 即使路由器已重启, 超出保留份数的备份仍应提示清理失败.
 	if (result.state != 'running') {
-		result.warnings = [];
-		if (warnAuto) push(result.warnings, pruneAuto);
-		if (warnManual) push(result.warnings, pruneManual);
+		if (automatic > 3 && index(result.warnings, 'prune_auto') < 0)
+			push(result.warnings, 'prune_auto');
+		if ((manualCores > 5 || manualConfigs > 5) && index(result.warnings, 'prune_manual') < 0)
+			push(result.warnings, 'prune_manual');
 	}
 	return result;
 }
@@ -213,17 +214,24 @@ timer(60000, function() {
 	sweepUploads();
 });
 
+function privateDirectory(parent) {
+	// 旧版 ucode 的 fs 模块缺少 mkdtemp, 使用 BusyBox 原子创建私有目录.
+	const proc = popen('mktemp -d ' + shellQuote(parent + '/XXXXXX'), 'r');
+	if (!proc)
+		return null;
+	const dir = trim(proc.read('all') || '');
+	if (proc.close() !== 0 || !dir)
+		return null;
+	return dir;
+}
+
 function prepareCoreUpload(request) {
 	mkdir(uploadRoot, 0o700);
 	const root = lstat(uploadRoot);
 	if (root?.type != 'directory' || root.uid != 0 || root.mode != 0o700)
 		return {};
-	// 旧版 ucode 的 fs 模块缺少 mkdtemp, 使用 BusyBox 原子创建私有目录.
-	const proc = popen('mktemp -d ' + shellQuote(uploadRoot + '/XXXXXX'), 'r');
-	if (!proc)
-		return {};
-	const dir = trim(proc.read('all') || '');
-	if (proc.close() !== 0 || !dir)
+	const dir = privateDirectory(uploadRoot);
+	if (!dir)
 		return {};
 	if (writefile(dir + '/.session', request.args.ubus_rpc_session || 'local') == null) {
 		clearUpload(dir);
@@ -241,6 +249,136 @@ function ownedUpload(request) {
 	    readfile(path + '/.session', 33) != (request.args.ubus_rpc_session || 'local'))
 		return null;
 	return path;
+}
+
+function corePackageManager(binpath) {
+	// 更新器替换的是链接目标. 仅查询该文件的归属, 不根据包名或默认路径推断.
+	const path = realpath(binpath);
+	if (!path)
+		return null;
+	if (stat('/usr/bin/apk')) {
+		if (system(['/bin/sh', '-c', '/usr/bin/apk info -W "$1" --no-network >/dev/null 2>&1', 'sh', path], 3000) == 0)
+			return 'apk';
+	} else if (stat('/bin/opkg')) {
+		// opkg search 使用通配符且无匹配时也可能返回 0.
+		const literal = replace(path, /[\\*?\[]/g, (c) => '\\' + c);
+		if (system(['/bin/sh', '-c', 'test -n "$(/bin/opkg search "$1" 2>/dev/null)"', 'sh', literal], 3000) == 0)
+			return 'opkg';
+	}
+	return null;
+}
+
+function configRevision(path) {
+	// 路径也参与比较. 同一秒内密码哈希的长度和 mtime 都可能不变.
+	const info = stat(path);
+	if (!info)
+		return lstat(path) ? null : path + ':missing';
+	if (info.type != 'file')
+		return null;
+	const proc = popen('sha256sum < ' + shellQuote(path), 'r');
+	if (!proc)
+		return null;
+	const hash = match(proc.read('all') || '', /^[0-9a-f]{64}/)?.[0];
+	return proc.close() == 0 && hash ? path + ':' + hash : null;
+}
+
+function getManualConfig() {
+	const path = configuredPaths().configpath;
+	const template = readfile('/usr/share/AdGuardHome/AdGuardHome_template.yaml') || '';
+	const revision = configRevision(path);
+	const current = revision ? readfile(path) : null;
+	if (!revision || revision != configRevision(path) || (current == null && stat(path)))
+		return { content: '', template: template, source: 'error' };
+	return {
+		content: current ?? template, template: template, revision: revision,
+		source: current != null ? 'current' : (template ? 'template' : 'missing')
+	};
+}
+
+function editConfig(request, edit) {
+	// 保存和改密共用更新器的锁, 不与恢复或另一份编辑请求交叉写入.
+	const lock = open(taskLock, 'a');
+	if (!lock || !lock.lock('xn')) {
+		if (lock) lock.close();
+		return { saved: false, changed: false, reason: 'busy' };
+	}
+	const paths = configuredPaths();
+	const rev = request.args.revision;
+	const result = rev && rev == configRevision(paths.configpath)
+		? edit(paths, request.args)
+		: { saved: false, changed: false, reason: 'conflict' };
+	lock.lock('u');
+	lock.close();
+	return result;
+}
+
+function saveManualConfig(paths, args) {
+	if (args.content == null)
+		return { saved: false, reason: 'invalid_content' };
+
+	const target = realpath(paths.configpath) || paths.configpath;
+	const parent = dirname(target);
+	// 首次保存时相对配置的父目录可能位于刚清空的 /tmp.
+	if (!stat(parent) && system(['mkdir', '-p', parent], 3000) != 0)
+		return { saved: false, reason: 'write_failed' };
+	const dir = privateDirectory(parent);
+	if (!dir)
+		return { saved: false, reason: 'write_failed' };
+	const yaml = dir + '/config.yaml';
+	const log = dir + '/validation.log';
+	const content = replace(args.content, /\r\n/g, '\n');
+	const validate = stat(paths.binpath)?.type == 'file';
+
+	function save() {
+		if (validate) {
+			if ((!stat(paths.workdir) && system(['mkdir', '-p', paths.workdir], 3000) != 0) ||
+			    writefile(yaml, content) !== length(content))
+				return { saved: false, reason: 'write_failed' };
+			if (system(['/bin/sh', '-c', '"$1" --check-config -c "$2" -w "$3" -l /dev/null > "$4" 2>&1',
+					'sh', paths.binpath, yaml, paths.workdir, log], 30000) != 0)
+				return { saved: false, reason: 'validation_failed', log: readfile(log, 8192) || '' };
+		}
+
+		// 校验可能迁移配置. 只发布用户实际提交的文本, 并在替换前再次确认磁盘版本.
+		if ((!validate || readfile(yaml) !== content) && writefile(yaml, content) !== length(content))
+			return { saved: false, reason: 'write_failed' };
+		if (!chmod(yaml, stat(target)?.mode ?? 0o600))
+			return { saved: false, reason: 'write_failed' };
+		const current = configuredPaths();
+		if (paths.configpath != current.configpath || paths.binpath != current.binpath ||
+		    paths.workdir != current.workdir || (realpath(current.configpath) || current.configpath) != target ||
+		    args.revision != configRevision(current.configpath))
+			return { saved: false, reason: 'conflict' };
+		if (!rename(yaml, target))
+			return { saved: false, reason: 'save_failed' };
+		if (system(['/etc/init.d/AdGuardHome', 'reload'], 30000) != 0)
+			return { saved: false, reason: 'reload_failed' };
+		return { saved: true, validated: validate };
+	}
+
+	const result = save();
+	unlink(yaml);
+	unlink(log);
+	rmdir(dir);
+	return result;
+}
+
+function changeWebPassword(paths, args) {
+	const hash = args.hash;
+	if (!match(hash, /^\$2[aby]\$(0[4-9]|[12][0-9]|3[01])\$[.\/A-Za-z0-9]{53}$/))
+		return { changed: false, reason: 'invalid_hash' };
+	if (stat(paths.configpath)?.type != 'file')
+		return { changed: false, reason: 'no_config' };
+	const conf = cursor();
+	const saved = conf.set('AdGuardHome', 'AdGuardHome', 'hashpass', hash) && conf.commit('AdGuardHome');
+	conf.unload('AdGuardHome');
+	if (!saved)
+		return { changed: false, reason: 'save_failed' };
+	if (system(['/etc/init.d/AdGuardHome', 'reload'], 30000) != 0)
+		return { changed: false, reason: 'reload_failed' };
+	if (index(readfile(paths.configpath) || '', hash) < 0)
+		return { changed: false, reason: 'verify_failed' };
+	return { changed: true };
 }
 
 return {
@@ -269,58 +407,11 @@ return {
 				return result;
 			}
 		},
-		getManualConfig: {
-			call: function() {
-				const conf = cursor();
-				const configpath = conf.get('AdGuardHome', 'AdGuardHome', 'configpath') ||
-					'/etc/AdGuardHome.yaml';
-				conf.unload('AdGuardHome');
-
-				const template = readfile('/usr/share/AdGuardHome/AdGuardHome_template.yaml') || '';
-				const current = readfile(configpath);
-				if (current != null)
-					return { content: current, template: template, source: 'current' };
-				if (stat(configpath) != null)
-					return { content: '', template: template, source: 'error' };
-				return {
-					content: template,
-					template: template,
-					source: template ? 'template' : 'missing'
-				};
-			}
-		},
+		getManualConfig: { call: getManualConfig },
 		setManualConfig: {
-			args: { content: '' },
+			args: { content: '', revision: '' },
 			call: function(request) {
-				const content = request.args.content;
-				if (content == null)
-					return { saved: false, reason: 'invalid_content' };
-
-				const conf = cursor();
-				const configpath = conf.get('AdGuardHome', 'AdGuardHome', 'configpath') ||
-					'/etc/AdGuardHome.yaml';
-				const binpath = conf.get('AdGuardHome', 'AdGuardHome', 'binpath') ||
-					'/usr/bin/AdGuardHome/AdGuardHome';
-				conf.unload('AdGuardHome');
-
-				const temporaryConfig = '/tmp/AdGuardHometmpconfig.yaml';
-				const validationLog = '/tmp/AdGuardHometest.log';
-				if (writefile(temporaryConfig, replace(content, /\r\n/g, '\n')) == null)
-					return { saved: false, reason: 'write_failed' };
-
-				if (stat(binpath)?.type == 'file') {
-					const valid = system(['/bin/sh', '-c', '"$1" -c "$2" --check-config > "$3" 2>&1',
-						'sh', binpath, temporaryConfig, validationLog], 30000) == 0;
-					if (!valid)
-						return { saved: false, reason: 'validation_failed', log: readfile(validationLog) || '' };
-				}
-
-				if (writefile(configpath, readfile(temporaryConfig) || '') == null)
-					return { saved: false, reason: 'save_failed' };
-				unlink(temporaryConfig);
-				if (system(['/etc/init.d/AdGuardHome', 'reload'], 30000) != 0)
-					return { saved: false, reason: 'reload_failed' };
-				return { saved: true };
+				return editConfig(request, saveManualConfig);
 			}
 		},
 		getInterfaces: {
@@ -329,20 +420,19 @@ return {
 			}
 		},
 		getCoreInfo: {
-			call: function() {
-				const conf = cursor();
-				const binpath = conf.get('AdGuardHome', 'AdGuardHome', 'binpath') ||
-					'/usr/bin/AdGuardHome/AdGuardHome';
-				const configpath = conf.get('AdGuardHome', 'AdGuardHome', 'configpath') ||
-					'/etc/AdGuardHome.yaml';
+			args: { package_manager: false },
+			call: function(request) {
+				const paths = configuredPaths();
+				const binpath = paths.binpath;
 				const result = {
 					core_exists: stat(binpath)?.type == 'file',
-					config_exists: stat(configpath)?.type == 'file',
+					config_exists: stat(paths.configpath)?.type == 'file',
 					version: null
 				};
 
 				if (result.core_exists) {
-					// Pass the configured path as a positional argument; capture both output streams.
+					if (request?.args?.package_manager)
+						result.package_manager = corePackageManager(binpath);
 					const proc = popen('/bin/sh -c \'"$1" --version 2>&1\' sh ' + shellQuote(binpath), 'r');
 					if (proc) {
 						const output = proc.read('all') || '';
@@ -351,16 +441,14 @@ return {
 					}
 				}
 
-				conf.unload('AdGuardHome');
 				return result;
 			}
 		},
 		getCoreUpdate: {
 			call: function() {
-				return {
-					state: coreUpdateState(),
-					log: readfile('/tmp/AdGuardHome_update.log', 131072) || ''
-				};
+				const result = coreTaskStatus();
+				result.log = readfile('/tmp/AdGuardHome_update.log', 131072) || '';
+				return result;
 			}
 		},
 		startCoreUpdate: {
@@ -420,29 +508,9 @@ return {
 			}
 		},
 		changeWebPassword: {
-			args: { hash: '' },
+			args: { hash: '', revision: '' },
 			call: function(request) {
-				const hash = request.args.hash;
-				if (!match(hash, /^\$2[aby]\$(0[4-9]|[12][0-9]|3[01])\$[.\/A-Za-z0-9]{53}$/))
-					return { changed: false, reason: 'invalid_hash' };
-
-				const conf = cursor();
-				const configpath = conf.get('AdGuardHome', 'AdGuardHome', 'configpath') ||
-					'/etc/AdGuardHome.yaml';
-				if (stat(configpath)?.type != 'file')
-					return { changed: false, reason: 'no_config' };
-
-				if (!conf.set('AdGuardHome', 'AdGuardHome', 'hashpass', hash) ||
-					!conf.commit('AdGuardHome'))
-					return { changed: false, reason: 'save_failed' };
-				conf.unload('AdGuardHome');
-
-				if (system(['/etc/init.d/AdGuardHome', 'reload'], 30000) != 0)
-					return { changed: false, reason: 'reload_failed' };
-
-				if (index(readfile(configpath) || '', hash) < 0)
-					return { changed: false, reason: 'verify_failed' };
-				return { changed: true };
+				return editConfig(request, changeWebPassword);
 			}
 		},
 		setVerboseLog: {

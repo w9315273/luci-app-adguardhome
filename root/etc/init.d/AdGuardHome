@@ -248,9 +248,16 @@ agh_reload() {
     ubus call service event '{"type":"config.change","data":{"package":"AdGuardHome"}}' >/dev/null 2>&1
 }
 
-rm_port53() {
-    local configpath
+load_config_paths() {
+    # 核心按工作目录解析相对路径, procd, DNS 和密码操作也必须指向同一份配置.
+    config_get workdir $CONFIGURATION workdir "/usr/bin/AdGuardHome"
     config_get configpath $CONFIGURATION configpath "/etc/AdGuardHome.yaml"
+    case "$configpath" in /*) ;; *) configpath="$workdir/$configpath" ;; esac
+}
+
+rm_port53() {
+    local configpath workdir
+    load_config_paths
 
     local AdGuardHome_PORT dnsmasq_port
     AdGuardHome_PORT=$(config_editor "dns.port" "" "$configpath" "1")
@@ -273,8 +280,8 @@ rm_port53() {
 }
 
 use_port53() {
-    local configpath
-    config_get configpath $CONFIGURATION configpath "/etc/AdGuardHome.yaml"
+    local configpath workdir
+    load_config_paths
 
     local AdGuardHome_PORT dnsmasq_port
     AdGuardHome_PORT=$(config_editor "dns.port" "" "$configpath" "1")
@@ -299,8 +306,8 @@ use_port53() {
 mark_redirect_flag() {
     local enabled="$1" redirect="$2" agh_port="$3"
 
-    local configpath
-    config_get configpath $CONFIGURATION configpath "/etc/AdGuardHome.yaml"
+    local configpath workdir
+    load_config_paths
 
     local flag=0
 
@@ -367,7 +374,8 @@ _do_redirect() (
     enabled="$1"
     AGH_REDIRECT_RELOAD="${2:-$enabled}"
 
-    config_get configpath $CONFIGURATION configpath "/etc/AdGuardHome.yaml"
+    local configpath workdir
+    load_config_paths
     AdGuardHome_PORT="$(config_editor "dns.port" "" "$configpath" "1")"
     [ -z "$AdGuardHome_PORT" ] && AdGuardHome_PORT="0"
 
@@ -504,24 +512,36 @@ get_filesystem() {
 }
 
 config_editor() {
-    [ -e "$3" ] || return 1
-    awk -v yaml="$1" -v value="$2" -v file="$3" -v ro="$4" '
-    BEGIN{split(yaml,part,"\.");s="";i=1;l=length(part);}
-    {
-        if (match($0,s""part[i]":")) {
-            if (i==l) {
-                split($0,t,": ");
-                if (ro==""){
-                    system("sed -i '\''"FNR"c\\" t[1] ": " value "'\'' " file);
-                } else {
-                    print(t[2]);
-                }
-                exit;
-            }
-            s=s"[- ]{2}";
-            i++;
-        }
-    }' "$3"
+    local file="$3" value="$2" key="${1#*.}" field
+    [ -f "$file" ] || return 1
+    # 只在指定的顶层配置块内定位字段. 路径始终作为独立参数传递, 不交给 awk 拼接命令.
+    field="$(awk -v section="${1%.*}:" -v key="$key:" -v read_only="$4" '
+        /^[[:space:]]*(#|$)/ { next }
+        /^[^[:space:]-]/ { active = ($1 == section); next }
+        !active { next }
+        section == "users:" && $1 == "-" && ++users > 1 { exit }
+        {
+            indent = match($0, /[^[:space:]]/)
+            if (section == "dns:" && !child) child = indent
+            if (child && indent != child) next
+            i = ($1 == "-" ? 2 : 1)
+            if ($i != key) next
+            if (read_only) print $(i + 1)
+            else print NR
+            exit
+        }' "$file")" || return 1
+    [ -n "$field" ] || return 1
+    if [ -n "$4" ]; then
+        printf '%s\n' "$field"
+        return
+    fi
+    case "$1" in
+        dns.port) case "$value" in ''|*[!0-9]*) return 1 ;; esac ;;
+        users.password) case "$value" in ''|*[!a-zA-Z0-9./\$]*) return 1 ;; esac ;;
+        *) return 1 ;;
+    esac
+    if [ -L "$file" ]; then file="$(readlink -f "$file")" || return 1; fi
+    sed -i "${field}s|^\([[:space:]-]*$key:\)[[:blank:]]*[^[:space:]]*|\1 $value|" "$file"
 }
 
 boot_service() {
@@ -535,8 +555,9 @@ start_service() {
     stop_core || return 1
     rm -f /var/run/AdGserverdis 2>/dev/null
     config_load "${CONFIGURATION}"
+    local configpath workdir
     config_get hashpass $CONFIGURATION hashpass ""
-    config_get configpath $CONFIGURATION configpath "/etc/AdGuardHome.yaml"
+    load_config_paths
     if [ -n "$hashpass" ]; then
         config_editor "users.password" "$hashpass" "$configpath"
         uci set $CONFIGURATION.$CONFIGURATION.hashpass=""
@@ -548,8 +569,6 @@ start_service() {
         _do_redirect 0
         return
     fi
-    config_get workdir $CONFIGURATION workdir "/usr/bin/AdGuardHome"
-
     mkdir -p "$workdir/data"
     local cwdfs
     cwdfs=$(get_filesystem "$workdir")
@@ -568,7 +587,7 @@ start_service() {
             ln -s /tmp/sessions.db "$workdir/data/sessions.db" 2>/dev/null
         fi
     fi
-    local web_config web_host httpport
+    local web_host httpport
     config_get binpath $CONFIGURATION binpath "/usr/bin/AdGuardHome/AdGuardHome"
 
     mkdir -p "${binpath%/*}"
@@ -584,13 +603,9 @@ start_service() {
     config_get httpport $CONFIGURATION httpport 3000
     if "$binpath" --help 2>&1 | grep -q -e '^[[:space:]]*--web-addr '; then
         web_host=0.0.0.0
-        case "$configpath" in
-            /*) web_config="$configpath" ;;
-            *) web_config="$workdir/$configpath" ;;
-        esac
-        if [ -e "$web_config" ]; then
-            web_host="$(sh /usr/share/AdGuardHome/web_host.sh "$binpath" "$web_config")" || {
-                logger -t AdGuardHome "Cannot read the web listener address from $web_config"
+        if [ -e "$configpath" ]; then
+            web_host="$(sh /usr/share/AdGuardHome/web_host.sh "$binpath" "$configpath")" || {
+                logger -t AdGuardHome "Cannot read the web listener address from $configpath"
                 return 1
             }
         fi
@@ -632,7 +647,7 @@ start_service() {
         config_get "redirect" "AdGuardHome" "redirect" "none"
         if [ "$redirect" != "none" ]; then
             procd_open_instance "waitconfig"
-            procd_set_param command "/usr/share/AdGuardHome/watchconfig.sh"
+            procd_set_param command "/usr/share/AdGuardHome/watchconfig.sh" "$configpath"
             procd_close_instance
             echo "no config start watching"
         fi

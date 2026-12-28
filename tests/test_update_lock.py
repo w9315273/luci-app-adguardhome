@@ -65,6 +65,12 @@ case "$1" in
         fi ;;
     *) exit 2 ;;
 esac
+if [ "$HOLD_TRANSFER" = 1 ]; then
+    [ ! -s "$output" ] || exit 3
+    head -c 32 "$TEST_DIR/core.tar.gz" > "$output"
+    touch "$TEST_DIR/downloading"
+    while [ ! -f "$TEST_DIR/finish" ]; do sleep 0.02; done
+fi
 cp "$TEST_DIR/core.tar.gz" "$output"
 ''')
         self.write_executable('apk', '#!/bin/sh\necho "${ARCH:-x86_64}"\n')
@@ -112,9 +118,9 @@ if '-i' in sys.argv:
         path.chmod(0o755)
         return path
 
-    def install_validating_core(self, version):
+    def install_validating_core(self, version, name='core'):
         # 模拟不同核心支持的配置及核心校验时可能执行的 YAML 迁移.
-        return self.write_executable('core', f'''#!/usr/bin/env python3
+        return self.write_executable(name, f'''#!/usr/bin/env python3
 import argparse, json, os, sys
 from pathlib import Path
 version = {version!r}
@@ -702,6 +708,7 @@ exec /bin/rm "$@"
         self.yaml.write_bytes(original_yaml)
         config = self.check_new_entry('backed_up', 'backup-config')
         self.assertIn('YAML validation skipped: no core is installed.', self.log.read_text())
+        self.assertEqual(self.task_info(), ['backed_up', '-', 'yaml_skipped'])
         self.assertEqual((config / 'config.yaml').read_bytes(), original_yaml)
         self.assertFalse((config / 'core').exists())
         self.assertEqual((config / 'meta').read_text().split(),
@@ -709,6 +716,7 @@ exec /bin/rm "$@"
         self.yaml.unlink()
         self.check_action('backup_failed', 'backup-core', returncode=1)
         self.check_action('restore_failed', 'restore-core', config.name, returncode=1)
+        self.assertEqual(self.task_info(), ['restore_failed', 'backup_unavailable'])
         self.check_action('restored', 'restore-config', config.name)
         self.assertIn('YAML validation skipped: no core is installed.', self.log.read_text())
         self.assertEqual(self.yaml.read_bytes(), original_yaml)
@@ -732,8 +740,9 @@ exec /bin/rm "$@"
 
         self.yaml.write_text('http: [\n')
         core_entry = self.check_new_entry('backed_up', 'backup-core')
-        self.check_action('restored', 'restore-core', core_entry.name)
-        self.assertEqual(len(self.config_checks()), 1)
+        self.check_action('restore_failed', 'restore-core', core_entry.name, returncode=1)
+        self.assertEqual(len(self.config_checks()), 2)
+        self.assertEqual(self.task_info(), ['restore_failed', 'target_yaml_invalid'])
         self.set_release('v1.2.4')
         self.make_archive('v1.2.4')
         (self.directory / 'release').touch()
@@ -752,13 +761,61 @@ exec /bin/rm "$@"
                 self.assertEqual(self.yaml.read_text(), 'http: [\n')
                 self.assertFalse((self.directory / 'service-used').exists())
 
+    def task_info(self):
+        return Path(str(self.state) + '.info').read_text().split()
+
+    def test_new_core_must_accept_original_yaml_before_replacement(self):
+        self.install_validating_core('v1.2.3')
+        original = self.core.read_bytes()
+        self.yaml.write_text('requires: v1.2.3\n')
+        candidate = self.install_validating_core('v1.2.4', 'candidate')
+        with tarfile.open(self.directory / 'core.tar.gz', 'w:gz') as archive:
+            archive.add(candidate, arcname='./AdGuardHome/AdGuardHome')
+        self.set_release('v1.2.4')
+        (self.directory / 'release').touch()
+        self.write_executable('service', '#!/bin/sh\ntouch "$TEST_DIR/service-used"\nexit 1\n')
+        for mode, enabled in [('', '0'), ('force', '1')]:
+            self.env['ENABLED'] = enabled
+            self.check_action('failure', mode, returncode=1)
+            self.assertEqual(self.task_info(), ['failure', 'target_yaml_invalid'])
+            checks = self.config_checks()[-2:]
+            self.assertEqual([c[0] for c in checks], ['v1.2.3', 'v1.2.4'])
+            self.assertTrue(all(c[2] == self.yaml.read_text() and Path(c[1]) != self.yaml for c in checks))
+            self.assertEqual(self.core.read_bytes(), original)
+            self.assertFalse(self.entries())
+        self.core.unlink()
+        self.check_action('failure', returncode=1)
+        self.assertEqual(self.task_info(), ['failure', 'target_yaml_invalid'])
+        self.assertFalse(self.core.exists() or (self.directory / 'service-used').exists())
+        self.assertEqual(self.yaml.read_text(), 'requires: v1.2.3\n')
+        self.env['ENABLED'] = '0'
+        self.yaml.write_text('requires: v1.2.4\n')
+        self.check_action('finished')
+        self.assertEqual(self.task_info(), ['finished', '-'])
+        self.assertEqual(self.yaml.read_text(), 'requires: v1.2.4\n')
+
     def test_yaml_validation_reports_unavailable_workdir(self):
         self.install_validating_core('v1.2.3')
         self.env['WORK_DIR'] = str(self.yaml / 'not-a-directory')
         self.check_action('backup_failed', 'backup-config', returncode=1)
         self.assertIn('Unable to prepare the configured working directory.', self.log.read_text())
+        self.assertEqual(self.task_info(), ['backup_failed', 'workdir_failed'])
         self.assertNotIn('YAML configuration validation failed.', self.log.read_text())
         self.assertFalse(self.config_checks() or self.entries())
+
+    def test_core_restore_detects_yaml_change_during_preflight(self):
+        self.write_executable('core', '''#!/bin/sh
+case "$1" in
+    --version) echo 'AdGuard Home, version v1.2.3' ;;
+    --check-config) echo 'external edit' > "$TEST_DIR/settings/current.yaml" ;;
+esac
+''')
+        entry = self.check_new_entry('backed_up', 'backup-core')
+        new = self.install_validating_core('v1.2.4').read_bytes()
+        self.check_action('restore_failed', 'restore-core', entry.name, returncode=1)
+        self.assertEqual(self.task_info(), ['restore_failed', 'yaml_changed'])
+        self.assertEqual(self.core.read_bytes(), new)
+        self.assertEqual(self.yaml.read_text(), 'external edit\n')
 
     def test_yaml_restore_validates_with_the_core_that_will_use_it(self):
         self.install_validating_core('v1.2.3')
@@ -777,6 +834,9 @@ exec /bin/rm "$@"
         self.assertEqual((version, content), ('v1.2.4', saved))
         self.assertNotIn(Path(checked_path), (self.yaml, entry / 'config.yaml'))
         self.assertIn('YAML configuration validation failed.', self.log.read_text())
+        self.check_action('restore_failed', 'restore-core', entry.name, returncode=1)
+        self.assertEqual(self.task_info(), ['restore_failed', 'restore_pair'])
+        self.assertEqual(self.config_checks()[-1][2], 'requires: v1.2.4\n')
         self.assertEqual(self.core.read_bytes(), live_core)
         self.assertEqual(self.yaml.read_text(), 'requires: v1.2.4\n')
         self.assertFalse((self.directory / 'service-used').exists())
@@ -784,7 +844,7 @@ exec /bin/rm "$@"
         self.env['ENABLED'] = '0'
         self.write_executable('ubus', '#!/bin/sh\nexit 0\n')
         self.check_action('restored', 'restore-both', entry.name)
-        self.assertEqual([check[0] for check in self.config_checks()], ['v1.2.3', 'v1.2.4', 'v1.2.3'])
+        self.assertEqual([check[0] for check in self.config_checks()], ['v1.2.3', 'v1.2.4', 'v1.2.3', 'v1.2.3'])
         self.assertEqual((entry / 'config.yaml').read_text(), saved)
         self.assertEqual(self.yaml.read_text(), saved)
         self.assertEqual(self.core.read_bytes(), (entry / 'core').read_bytes())
@@ -943,6 +1003,7 @@ exec /bin/mv "$@"
 ''')
         self.check_action('restore_failed', 'restore', entry.name, returncode=1)
         self.assertTrue((self.directory / 'failed-once').exists())
+        self.assertEqual(self.task_info(), ['restore_failed', 'rolled_back'])
         self.assertEqual((self.core.read_bytes(), self.yaml.read_bytes()), previous)
         self.check_action('restored', 'restore', entry.name)
         self.assertEqual((self.core.read_bytes(), self.yaml.read_bytes()), saved)
@@ -1088,6 +1149,36 @@ exec /bin/mv "$@"
             self.assertEqual(self.state.read_text().strip(), 'start_failed')
             (self.directory / 'restarted').unlink()
 
+    def test_download_progress_tracks_only_current_transfer(self):
+        self.env.update(HOLD_TRANSFER='1', FAIL_API='1')
+        self.make_archive('v1.2.4')
+        marker = self.directory / 'downloading'
+        finish = self.directory / 'finish'
+        for size in [12345678, None, 'bad size']:
+            with self.subTest(size=size):
+                self.set_release('v1.2.4', id=123, size=size)
+                owner = self.start('force')
+                self.wait_ready()
+                self.assertEqual(self.task_info(), ['running', 'checking'])
+                (self.directory / 'release').touch()
+                deadline = time.monotonic() + 5
+                while not marker.exists():
+                    self.assertLess(time.monotonic(), deadline, self.log.read_text())
+                    time.sleep(0.01)
+                state, phase, suffix, total = self.task_info()
+                self.assertEqual((state, phase), ('running', 'downloading'))
+                self.assertRegex(suffix, '^[A-Za-z0-9]{6}$')
+                self.assertEqual(int(total), size if isinstance(size, int) else 0)
+                archive = self.directory / ('AdGuardHome-update.' + suffix) / 'core.tar.gz'
+                self.assertEqual(archive.stat().st_size, 32)
+                finish.touch()
+                owner.communicate(timeout=5)
+                self.assertEqual(owner.returncode, 0, self.log.read_text())
+                self.assertEqual(self.task_info(), ['finished', '-'])
+                self.assertFalse(archive.exists())
+                for name in ('release', 'ready', 'finish', 'downloading'):
+                    (self.directory / name).unlink()
+
     def test_asset_api_download_and_fallback(self):
         version = 'v1.0.0'
         old = self.write_executable('core', '#!/bin/sh\necho "AdGuard Home, version v0.107.80"\n').read_bytes()
@@ -1120,6 +1211,7 @@ exec /bin/mv "$@"
                 self.assertEqual((self.directory / 'core').read_bytes(), expected_core)
                 self.assertFalse((self.directory / 'restarted').exists())
                 if label == 'both-failed':
+                    self.assertEqual(self.task_info(), ['failure', 'download_failed'])
                     log = self.log.read_text().splitlines()
                     self.assertIn(f'Download URL: {api}', log)
                     self.assertIn(f'Download URL: {direct}', log)

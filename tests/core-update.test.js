@@ -29,7 +29,7 @@ async function renderUpdateView(rpc, translate = text => text, options = {}) {
 		nodes.push(node);
 		return node;
 	}
-	let poll, modal, notification;
+	let poll, modal, notification, showCore;
 	const ui = {
 		showModal: (title, content) => { modal = { title, content }; },
 		hideModal: () => { modal = null; },
@@ -37,11 +37,14 @@ async function renderUpdateView(rpc, translate = text => text, options = {}) {
 	};
 	const page = new Function('view', 'form', 'poll', 'rpc', 'status', 'L', 'E', '_', 'ui', 'request', source)(
 		{ extend: obj => obj }, form, { add: fn => { poll = fn; } }, rpc,
-		{ render: () => ({ node: {}, refresh() {} }) }, { resource: name => name, env: { cgi_base: '/cgi-bin' } },
+		{ render: cb => { showCore = cb; return { node: {}, refresh() {} }; } },
+		{ resource: name => name, env: { cgi_base: '/cgi-bin' } },
 		element, translate, ui, options.request);
 	await page.render({});
 	return {
 		poll,
+		showCore,
+		packageNote: nodes.find(node => node.class?.includes('agh-core-package')),
 		button: nodes.find(node => node.textContent === translate('Update core')),
 		force: nodes.find(node => node.textContent === translate('Force update')),
 		upload: nodes.find(node => node.textContent === translate('Upload core')),
@@ -57,6 +60,52 @@ async function renderUpdateView(rpc, translate = text => text, options = {}) {
 		reverse: nodes.find(node => node.type === 'checkbox')
 	};
 }
+
+test('只为包管理器实际管理的核心显示版本说明, 切换到独立核心后移除', async () => {
+	const page = await renderUpdateView({ declare: () => () => {} });
+	for (const manager of ['apk', 'opkg', null, 'unknown']) {
+		page.showCore({package_manager: manager});
+		if (manager === 'apk' || manager === 'opkg')
+			assert.ok(page.packageNote.textContent.includes('managed by ' + manager + '.'));
+		else
+			assert.equal(page.packageNote.textContent, '');
+	}
+});
+
+test('核心进度按真实字节计算, 无总量时只显示已下载大小, 结束后清除', async () => {
+	let calls = 0;
+	const reply = { state: 'idle' };
+	const page = await renderUpdateView({ declare: spec => async () => {
+		if (spec.method === 'startCoreUpdate') return { started: true };
+		calls++;
+		return reply;
+	} });
+	for (let i = 0; i < 6; i++) await page.poll();
+	assert.equal(calls, 2);
+	Object.assign(reply, { state: 'running', phase: 'checking' });
+	await page.button.click();
+	assert.equal(page.message.textContent, 'Check...');
+	for (const [phase, message, downloaded, total] of [
+		['downloading', 'Downloading...'],
+		['downloading', 'Downloading 8.6 MiB', 9017754, 0],
+		['downloading', 'Downloading 8.6 / 13.2 MiB (65%)', 9017754, 13841203],
+		['downloading', 'Downloading 0.0 / 13.2 MiB (0%)', 0, 13841203],
+		['verifying', 'Verifying core...'],
+		['backing_up', 'Backing up core and YAML...'],
+		['installing', 'Installing core...'],
+		['restarting', 'Restarting service...']
+	]) {
+		Object.assign(reply, { phase, downloaded, total });
+		await page.poll();
+		assert.equal(page.message.textContent, message);
+		assert.ok(page.button.disabled);
+	}
+	reply.state = 'failure';
+	reply.reason = 'target_yaml_invalid';
+	await page.poll();
+	assert.equal(page.message.textContent, 'Update failed: The target core could not validate the current YAML configuration.');
+	assert.equal(page.button.disabled, false);
+});
 
 test('核心更新区分最新版本, 成功与启动失败, 忽略点击前的状态响应', async () => {
 	let reply;
@@ -239,7 +288,7 @@ test('不同语言的 LuCI 页面读取同一后台任务时按各自语言显�
 		'Connection error: Connection timed out',
 		''
 	];
-	const reply = { state: 'running', log: lines.join('\n') };
+	const reply = { state: 'running', log: lines.join('\n'), phase: 'downloading', downloaded: 1048576, total: 2097152 };
 	const rpc = { declare: spec => () => {
 		assert.equal(spec.method, 'getCoreUpdate');
 		return Promise.resolve(reply);
@@ -248,6 +297,8 @@ test('不同语言的 LuCI 页面读取同一后台任务时按各自语言显�
 	const english = await renderUpdateView(rpc);
 	const chinese = await renderUpdateView(rpc, gettext);
 	await Promise.all([english.poll(), chinese.poll()]);
+	assert.equal(english.message.textContent, 'Downloading 1.0 / 2.0 MiB (50%)');
+	assert.equal(chinese.message.textContent, '正在下载 1.0 / 2.0 MiB (50%)');
 	assert.equal(english.log.value, reply.log);
 	const translated = [
 		'开始检查更新, 请耐心等待 ...',

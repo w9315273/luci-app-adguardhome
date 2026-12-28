@@ -46,22 +46,36 @@ resolve_config() {
 check_snapshot_yaml() {
 	local checker="$1" yaml="$2"
 	if [ ! -e "$checker" ] && [ ! -L "$checker" ]; then
-		printf '%s\n' 'YAML validation skipped: no core is installed.'
+		[ -z "$3" ] || { task_error missing_core 'The new core could not run or reported an unexpected version.'; return 1; }
+		task_warning yaml_skipped 'YAML validation skipped: no core is installed.'
 		return 0
 	fi
 
 	# 核心校验时可能迁移 YAML 并写入配置指定的日志, 只让它改写私有副本.
 	# 禁用服务后重启会清空 /tmp 下的工作目录, 核心仍需它解析配置中的相对路径.
 	if ! (umask "$service_umask"; mkdir -p "$workdir") || [ ! -x "$workdir" ]; then
-		printf '%s\n' 'Unable to prepare the configured working directory.'
+		task_error workdir_failed 'Unable to prepare the configured working directory.'
 		return 1
 	fi
 	prepare_work && cp "$yaml" "$work/check.yaml" || return 1
 	if ! regular_file "$checker" || [ ! -x "$checker" ] ||
 	   ! "$checker" --check-config -c "$work/check.yaml" -w "$workdir" -l /dev/null 8<&- 9>&- >/dev/null 2>&1; then
-		printf '%s\n' 'YAML configuration validation failed.'
+		case "$3" in
+			target) task_error target_yaml_invalid 'The target core could not validate the current YAML configuration.' ;;
+			paired) task_error restore_pair 'The backup core could not validate the current YAML configuration. Try restoring both.' ;;
+			*) task_error yaml_invalid 'YAML configuration validation failed.' ;;
+		esac
 		return 1
 	fi
+}
+
+check_current_yaml() {
+	local hash
+	resolve_config || { task_error yaml_unreadable 'The configured YAML file is not readable.'; return 1; }
+	[ -e "$configpath" ] || return 0
+	hash="$(file_hash "$configpath")" || return 1
+	check_snapshot_yaml "$1" "$configpath" "${2:-target}" || return 1
+	[ "$hash" = "$(file_hash "$configpath")" ] || task_error yaml_changed 'The YAML configuration changed. Try again.'
 }
 
 known_snapshot_files() {
@@ -212,27 +226,25 @@ copy_snapshot_core() {
 		cp "$binpath" "$snapshot_tmp/core" && chmod 700 "$snapshot_tmp/core" || return 1
 	fi
 	if [ "$(file_hash "$snapshot_tmp/core")" != "$hash" ] || [ "$(core_version "$snapshot_tmp/core")" != "$current" ]; then
-		printf '%s\n' 'The installed core changed. Try again.'
+		task_error core_changed 'The installed core changed. Try again.'
 		return 1
 	fi
 }
 
 save_snapshot() {
 	local origin="$1" current="$2" part="${3:-both}" hash=- yaml_hash=- dir timestamp sequence id ledger last=0
-	local groups file checker="$binpath"
+	local groups file target="$4"
 	if [ "$current" = damaged ]; then
-		# 原件只保全字节, 可运行的新核心负责校验同一份快照中的配置.
-		checker="$4"
 		resolve_config || return 1
 		[ -e "$configpath" ] || part=core
 		printf '%s\n' 'Preserving the damaged core before repair.'
 	fi
 	if [ "$part" != config ]; then
-		[ -n "$current" ] || { printf '%s\n' 'No working core is available to back up.'; return 1; }
+		[ -n "$current" ] || { task_error no_core 'No working core is available to back up.'; return 1; }
 		[ "$current" = damaged ] || printf 'Backing up core version: %s\n' "$current"
 	fi
 	if [ "$part" != core ]; then
-		resolve_config && [ -s "$configpath" ] || { printf '%s\n' 'No readable YAML configuration is available to back up.'; return 1; }
+		resolve_config && [ -s "$configpath" ] || { task_error no_yaml 'No readable YAML configuration is available to back up.'; return 1; }
 	fi
 	mkdir -p "$bindir" || return 1
 	[ -d "$history" ] || mkdir -m 700 "$history" || return 1
@@ -240,6 +252,18 @@ save_snapshot() {
 	clear_partial_snapshots || return 1
 	snapshot_tmp="$(mktemp -d "$history/.new.XXXXXX")" || return 1
 	printf '%s\n' 'AdGuard Home backup v1' > "$snapshot_tmp/.snapshot" || return 1
+	if [ "$part" != core ]; then
+		# 先校验同一份原始配置的独立副本, 不兼容时不复制体积较大的核心.
+		cp "$configpath" "$snapshot_tmp/config.yaml" && chmod 600 "$snapshot_tmp/config.yaml" || return 1
+		yaml_hash="$(file_hash "$snapshot_tmp/config.yaml")" || return 1
+		if [ "$current" != damaged ]; then
+			check_snapshot_yaml "$binpath" "$snapshot_tmp/config.yaml" || return 1
+		fi
+		if [ "$origin" = update ]; then
+			check_snapshot_yaml "$target" "$snapshot_tmp/config.yaml" target || return 1
+		fi
+	fi
+	if [ "$origin" = update ]; then publish_info running backing_up; fi
 	if [ "$part" != config ]; then
 		hash="$(file_hash "$binpath")" || return 1
 		if [ "$current" = damaged ]; then
@@ -249,13 +273,12 @@ save_snapshot() {
 			copy_snapshot_core "$current" "$hash" || return 1
 		fi
 	fi
-	if [ "$part" != core ]; then
-		cp "$configpath" "$snapshot_tmp/config.yaml" && chmod 600 "$snapshot_tmp/config.yaml" || return 1
-		check_snapshot_yaml "$checker" "$snapshot_tmp/config.yaml" || return 1
-		yaml_hash="$(file_hash "$snapshot_tmp/config.yaml")" && [ "$yaml_hash" = "$(file_hash "$configpath")" ] || return 1
+	if [ "$part" != core ] && [ "$yaml_hash" != "$(file_hash "$configpath")" ]; then
+		task_error yaml_changed 'The YAML configuration changed. Try again.'
+		return 1
 	fi
 	if [ "$part" != config ] && [ "$hash" != "$(file_hash "$binpath")" ]; then
-		printf '%s\n' 'The installed core changed. Try again.'
+		task_error core_changed 'The installed core changed. Try again.'
 		return 1
 	fi
 	printf '%s %s %s %s\n' "$origin" "$current" "$hash" "$yaml_hash" > "$snapshot_tmp/meta" || return 1
@@ -281,11 +304,11 @@ save_snapshot() {
 	mv "$snapshot_tmp" "$history/$id" || return 1
 	snapshot_tmp=''
 	if [ "$origin" = update ]; then
-		prune_snapshots update 3 || printf '%s\n' 'Could not prune the oldest automatic backup.'
+		prune_snapshots update 3 || task_warning prune_auto 'Could not prune the oldest automatic backup.'
 	else
 		case "$part" in core) groups=core ;; config) groups=config.yaml ;; both) groups='core config.yaml' ;; esac
 		for file in $groups; do
-			prune_snapshots manual 5 "$file" || printf '%s\n' 'Could not prune the oldest manual backup.'
+			prune_snapshots manual 5 "$file" || task_warning prune_manual 'Could not prune the oldest manual backup.'
 		done
 	fi
 	return 0
@@ -465,14 +488,14 @@ rollback_restore() {
 restore_snapshot() {
 	local source_core='' source_yaml='' saved_core_hash saved_yaml_hash saved_version _origin apply_service=1
 	local checker="$binpath"
-	load_snapshot "$1" "$2" || { printf '%s\n' 'The selected backup is unavailable.'; return 1; }
+	load_snapshot "$1" "$2" || { task_error backup_unavailable 'The selected backup is unavailable.'; return 1; }
 	prepare_stage || return 1
 	if [ -n "$source_core" ]; then
 		printf 'Restoring core version: %s\n' "$saved_version"
 		cp "$source_core" "$stage_dir/core" || return 1
-		[ "$(file_hash "$stage_dir/core")" = "$saved_core_hash" ] || { printf '%s\n' 'Local core backup checksum verification failed.'; return 1; }
+		[ "$(file_hash "$stage_dir/core")" = "$saved_core_hash" ] || { task_error core_checksum 'Local core backup checksum verification failed.'; return 1; }
 		chmod 755 "$stage_dir/core" || return 1
-		[ "$(core_version "$stage_dir/core")" = "$saved_version" ] || { printf '%s\n' 'The backup could not run or reported an unexpected version.'; return 1; }
+		[ "$(core_version "$stage_dir/core")" = "$saved_version" ] || { task_error backup_version 'The backup could not run or reported an unexpected version.'; return 1; }
 		checker="$stage_dir/core"
 	elif [ ! -x "$binpath" ] || ! regular_file "$binpath"; then
 		# 核心缺失时 init 会自动下载安装, 仅还原配置须保留正在运行的进程.
@@ -482,8 +505,15 @@ restore_snapshot() {
 		resolve_config && mkdir -p "$(dirname "$configpath")" || return 1
 		config_stage="$(mktemp -d "$(dirname "$configpath")/.AdGuardHome.XXXXXX")" || return 1
 		cp "$source_yaml" "$config_stage/config.yaml" && chmod 600 "$config_stage/config.yaml" || return 1
-		[ "$(file_hash "$config_stage/config.yaml")" = "$saved_yaml_hash" ] || { printf '%s\n' 'YAML backup checksum verification failed.'; return 1; }
+		[ "$(file_hash "$config_stage/config.yaml")" = "$saved_yaml_hash" ] || { task_error yaml_checksum 'YAML backup checksum verification failed.'; return 1; }
 		check_snapshot_yaml "$checker" "$config_stage/config.yaml" || return 1
+	elif [ -n "$source_core" ]; then
+		# 单独降级时, 旧核心可能无法读取新版已经迁移过的 YAML. 必须在停服前检查.
+		local scope=target
+		if [ "$1" != legacy ] && [ "$saved_yaml_hash" != - ] && regular_file "$history/$1/config.yaml"; then
+			scope=paired
+		fi
+		check_current_yaml "$checker" "$scope" || return 1
 	fi
 	prepare_rollback || return 1
 	if [ "$apply_service" = 1 ]; then

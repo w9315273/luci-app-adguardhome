@@ -1,7 +1,8 @@
 #!/bin/sh
 
 PATH="/usr/sbin:/usr/bin:/sbin:/bin"
-configpath=$(uci get AdGuardHome.AdGuardHome.configpath)
+configpath="$1"
+[ -n "$configpath" ] || exit 1
 while :
 do
 	sleep 10
