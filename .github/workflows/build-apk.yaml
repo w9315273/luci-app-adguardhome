@@ -55,17 +55,15 @@ jobs:
         run: bash scripts/test.sh browser
 
   build:
+    name: 构建通用 APK (noarch)
     needs: regression
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: write
-    strategy:
-      matrix:
-        sdk: [x86-64-25.12.6]
     container:
-      image: ghcr.io/openwrt/sdk:${{ matrix.sdk }}
+      image: ghcr.io/openwrt/sdk:x86-64-25.12.6
       options: --user root
     defaults:
       run:
@@ -79,11 +77,12 @@ jobs:
 
       - name: 缓存依赖源码下载
         uses: actions/cache@v5
+        env:
+          CACHE_PREFIX: adguardhome-dl-v2-${{ runner.os }}-x86-64-25.12.6-
         with:
           path: ${{ env.SDK_DIR }}/dl
-          key: adguardhome-dl-v2-${{ runner.os }}-${{ matrix.sdk }}-${{ hashFiles('Makefile', '.github/workflows/build-apk.yaml', 'scripts/*.sh') }}
-          restore-keys: |
-            adguardhome-dl-v2-${{ runner.os }}-${{ matrix.sdk }}-
+          key: ${{ env.CACHE_PREFIX }}${{ hashFiles('Makefile', '.github/workflows/build-apk.yaml', 'scripts/*.sh') }}
+          restore-keys: ${{ env.CACHE_PREFIX }}
 
       - name: 准备 SDK
         run: bash scripts/prepare-sdk.sh
