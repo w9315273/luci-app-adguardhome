@@ -15,6 +15,7 @@
   },
   "ServiceLifecycleTests": {
     "test_web_port_preserves_yaml_bind_address_and_paths": "管理端口保留 YAML 监听地址并兼容新旧核心",
+    "test_relative_yaml_for_dns_password_and_watch": "相对 YAML 路径在 DNS, 改密和配置监视中均按工作目录解析",
     "test_upstream_to_exchange_releases_both_ports_before_start": "切换到端口交换模式前释放双方端口",
     "test_exchange_to_upstream_releases_53_before_dnsmasq": "切回上游模式时先释放 53 端口再启动 dnsmasq",
     "test_stopping_exchange_does_not_schedule_another_start": "停止端口交换模式不会再次安排启动",
@@ -49,6 +50,8 @@
     "test_legacy_restore_preserves_current_yaml": "旧版备份可恢复核心并保留当前 YAML",
     "test_manual_components_work_without_the_other_file": "核心和配置可分别备份与恢复, 另一项缺失时仍可操作",
     "test_yaml_backup_validates_private_copy_before_publication_and_update": "校验 YAML 副本后才发布手动或更新前备份, 校验失败保留现有核心",
+    "test_new_core_must_accept_original_yaml_before_replacement": "首次安装和普通或强制更新均用目标核心校验当前 YAML 副本",
+    "test_core_restore_detects_yaml_change_during_preflight": "单独恢复核心时, 若校验期间 YAML 被外部修改则停止替换",
     "test_yaml_validation_reports_unavailable_workdir": "工作目录无法创建时报告目录错误并终止备份",
     "test_yaml_restore_validates_with_the_core_that_will_use_it": "恢复 YAML 前使用目标核心校验, 配置不兼容时保持服务运行",
     "test_non_executable_core_does_not_skip_yaml_validation": "已安装核心不可执行时终止配置备份或恢复",
@@ -65,6 +68,7 @@
     "test_background_dispatch_replaces_previous_result_before_returning": "后台更新在返回前接管状态和更新锁",
     "test_force_validation_and_service_results": "验证下载的核心并区分安装成功与服务启动失败",
     "test_asset_api_download_and_fallback": "核心附件优先使用 API, 下载或校验失败时保留旧核心",
+    "test_download_progress_tracks_only_current_transfer": "核心下载进度只统计当前请求的字节数, 未知大小时不推测总量",
     "test_openwrt_architectures_match_release_asset_names": "apk 和 opkg 架构匹配官方核心附件"
   }
 }

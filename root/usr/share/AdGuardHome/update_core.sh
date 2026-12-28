@@ -6,6 +6,22 @@ core_api_url="https://api.github.com/repos/AdguardTeam/AdGuardHome/releases/late
 upload_root=/var/run/AdGuardHome-uploads
 upload_limit=134217728
 
+# 保留旧版单行结果. 阶段, 错误码和警告独立发布, 供 LuCI 读取, 不依赖日志语言.
+publish_info() {
+	(umask 077; printf '%s\n' "$*" > "$state_file.info.new" && mv -f "$state_file.info.new" "$state_file.info")
+}
+
+task_error() {
+	reason=$1
+	printf '%s\n' "$2"
+	return 1
+}
+
+task_warning() {
+	case " $warnings " in *" $1 "*) ;; *) warnings="$warnings $1" ;; esac
+	printf '%s\n' "$2"
+}
+
 get_arch() {
 	local arch machine
 	machine="$(uname -m)"
@@ -86,6 +102,8 @@ wait_for_core() {
 fetch_archive() {
 	local url="$1" rc
 	shift
+	# 回退到直链时从零开始计数, 不沿用 API 失败时的残留字节.
+	rm -f "$work/core.tar.gz" || return 1
 	printf 'Download URL: %s\n' "$url"
 	uclient-fetch -T 20 "$@" -O "$work/core.tar.gz" "$url" 2>"$work/fetch.log" && return 0
 	rc=$?
@@ -115,6 +133,7 @@ core_service_enabled() {
 
 restart_if_enabled() {
 	core_service_enabled || return 0
+	publish_info running restarting
 	printf '\nRestarting the AdGuard Home service...\n'
 	(umask "$service_umask"; /etc/init.d/AdGuardHome restart 8<&- 9>&-) && wait_for_core
 }
@@ -127,20 +146,27 @@ extract_core() {
 install_core() {
 	local current="$1" staged="$2" mode="$3"
 	if [ "$(core_version "$binpath")" != "$current" ]; then
-		printf '%s\n' 'The installed core changed. Try again.'
+		task_error core_changed 'The installed core changed. Try again.'
 		return 1
 	fi
 	if [ -e "$binpath" ]; then
 		if [ -z "$current" ]; then
 			case "$mode" in force|upload) ;; *)
-				printf '%s\n' 'The installed core is damaged. Use Force update or Upload core to repair it.'
+				task_error damaged_core 'The installed core is damaged. Use Force update or Upload core to repair it.'
 				return 1 ;;
 			esac
 			regular_file "$binpath" || return 1
 			current=damaged
 		fi
-		save_snapshot update "$current" both "$staged" || { printf '%s\n' 'Failed to save the core and YAML backup.'; return 1; }
+		if ! save_snapshot update "$current" both "$staged"; then
+			[ -n "$reason" ] || task_error backup_failed 'Failed to save the core and YAML backup.'
+			return 1
+		fi
+	else
+		# 首次安装也可能已有配置, 此时没有旧核心可供成对备份.
+		check_current_yaml "$staged" || return 1
 	fi
+	publish_info running installing
 	mv -f "$staged" "$binpath" || return 1
 	if ! restart_if_enabled; then
 		outcome=start_failed
@@ -158,9 +184,10 @@ elf_arch() {
 
 upload_core() {
 	local payload="$upload_dir/payload" expected="$1" actual staged size magic arch current version stage_path
+	publish_info running verifying
 	printf '%s\n' 'Validating the uploaded core...'
 	if ! regular_file "$payload" || ! size="$(wc -c < "$payload")" || [ "$size" -le 0 ] || [ "$size" -gt "$upload_limit" ]; then
-		printf '%s\n' 'The uploaded file is missing, empty, or exceeds 128 MiB.'
+		task_error upload_size 'The uploaded file is missing, empty, or exceeds 128 MiB.'
 		return 1
 	fi
 	prepare_stage || return 1
@@ -175,7 +202,7 @@ upload_core() {
 		payload="$stage_dir/upload"
 		if [ "${#expected}" -ne 64 ] || ! actual="$(file_hash "$payload")" ||
 		   [ "$actual" != "$(printf '%s' "$expected" | tr 'A-F' 'a-f')" ]; then
-			printf '%s\n' 'Uploaded file SHA-256 verification failed.'
+			task_error upload_checksum 'Uploaded file SHA-256 verification failed.'
 			return 1
 		fi
 		printf '%s\n' 'Uploaded file SHA-256 verified.'
@@ -193,15 +220,15 @@ upload_core() {
 		1f8b*)
 			if ! (ulimit -f "$((upload_limit / 512))" && extract_core "$payload" "$staged") ||
 			   [ ! -s "$staged" ] || [ "$(wc -c < "$staged")" -gt "$upload_limit" ]; then
-				printf '%s\n' 'Failed to extract the core archive within the 128 MiB limit.'
+				task_error upload_extract 'Failed to extract the core archive within the 128 MiB limit.'
 				return 1
 			fi ;;
-		*) printf '%s\n' 'Select an AdGuard Home Linux binary or its official .tar.gz archive.'; return 1 ;;
+		*) task_error upload_format 'Select an AdGuard Home Linux binary or its official .tar.gz archive.'; return 1 ;;
 	esac
 	rm -f "$payload" || return 1
 	arch="$(elf_arch "$staged")"
 	if [ "${arch#7f454c46}" = "$arch" ] || [ "$arch" != "$(elf_arch /bin/sh)" ]; then
-		printf '%s\n' 'The uploaded core does not match the device architecture.'
+		task_error upload_arch 'The uploaded core does not match the device architecture.'
 		return 1
 	fi
 	# 读取 Go 的主模块和目标系统, 在执行版本命令前识别传错的其他 Linux 程序.
@@ -210,30 +237,27 @@ upload_core() {
 		$1 == "build" && $2 == "GOOS=linux" { linux = 1 }
 		END { exit !(agh && linux) }
 	'; then
-		printf '%s\n' 'The uploaded file is not an AdGuard Home Linux core.'
+		task_error upload_invalid 'The uploaded file is not an AdGuard Home Linux core.'
 		return 1
 	fi
 	chmod 755 "$staged" || return 1
 	version="$(core_version "$staged" upload)"
 	if [ -z "$version" ]; then
-		printf '%s\n' 'The new core could not run or reported an unexpected version.'
+		task_error core_version 'The new core could not run or reported an unexpected version.'
 		return 1
 	fi
 	printf 'Uploaded AdGuard Home version: %s\n' "$version"
-	resolve_config || { printf '%s\n' 'The configured YAML file is not readable.'; return 1; }
-	if [ -e "$configpath" ]; then
-		check_snapshot_yaml "$staged" "$configpath" || return 1
-	fi
 	install_core "$current" "$staged" upload
 }
 
 update_core() {
-	local current version arch name asset id url digest actual staged
+	local current version arch name asset id url digest actual staged size
+	publish_info running checking
 	printf '%s\n' 'Checking for core updates...'
 	prepare_work || return 1
 	if ! uclient-fetch -T 20 -q -O "$work/release.json" "$core_api_url" ||
 	   ! version="$(jsonfilter -i "$work/release.json" -e '@.tag_name')" || [ -z "$version" ]; then
-		printf '%s\n' 'Update check failed. Check your network or try again later.'
+		task_error check_failed 'Update check failed. Check your network or try again later.'
 		return 1
 	fi
 	current="$(core_version "$binpath")"
@@ -244,36 +268,41 @@ update_core() {
 		return 0
 	fi
 
-	arch="$(get_arch)" || { printf '%s\n' 'The official core does not support this device architecture.'; return 1; }
+	arch="$(get_arch)" || { task_error unsupported_arch 'The official core does not support this device architecture.'; return 1; }
 	name="AdGuardHome_linux_${arch}.tar.gz"
 	asset="@.assets[@.name=\"$name\"]"
 	url="$(jsonfilter -i "$work/release.json" -e "$asset.browser_download_url")"
 	if [ -z "$url" ]; then
-		printf 'Archive unavailable for this release: %s\n' "$name"
+		task_error archive_unavailable "Archive unavailable for this release: $name"
 		return 1
 	fi
 	id="$(jsonfilter -i "$work/release.json" -e "$asset.id")"
 	case "$id" in *[!0-9]*) id='' ;; esac
+	size="$(jsonfilter -i "$work/release.json" -e "$asset.size")"
+	case "$size" in ''|*[!0-9]*) size=0 ;; esac
+	# 只发布随机目录后缀. 轮询时由 rpcd 读取实际文件长度, 无需额外的监控进程.
+	publish_info running downloading "${work##*.}" "$size"
 	printf '\nDownloading: %s\n' "$name"
 	if [ -z "$id" ] || ! fetch_archive "${core_api_url%/latest}/assets/$id" --header='Accept: application/octet-stream'; then
 		[ -z "$id" ] || printf '%s\n' 'The asset API download failed. Trying the direct release URL.'
-		fetch_archive "$url" || return 1
+		fetch_archive "$url" || { reason=download_failed; return 1; }
 	fi
+	publish_info running verifying
 	digest="$(jsonfilter -i "$work/release.json" -e "$asset.digest")"
 	if [ -n "$digest" ] && [ "$digest" != null ]; then
 		actual="$(sha256sum "$work/core.tar.gz")" || return 1
-		[ "$digest" = "sha256:${actual%% *}" ] || { printf '%s\n' 'Core archive checksum verification failed.'; return 1; }
+		[ "$digest" = "sha256:${actual%% *}" ] || { task_error archive_checksum 'Core archive checksum verification failed.'; return 1; }
 	fi
 
 	prepare_stage || return 1
 	staged="$stage_dir/core"
 	if ! extract_core "$work/core.tar.gz" "$staged"; then
-		printf '%s\n' 'Failed to extract the core archive.'
+		task_error archive_extract 'Failed to extract the core archive.'
 		return 1
 	fi
 	chmod 755 "$staged" || return 1
 	if [ "$(core_version "$staged")" != "$version" ]; then
-		printf '%s\n' 'The new core could not run or reported an unexpected version.'
+		task_error core_version 'The new core could not run or reported an unexpected version.'
 		return 1
 	fi
 	install_core "$current" "$staged" "$1"
@@ -283,8 +312,11 @@ cleanup() {
 	local rc=$?
 	trap - EXIT TERM INT HUP
 	if [ "$restore_active" = 1 ]; then
-		rollback_restore || [ "$outcome" = rollback_start_failed ] ||
+		if rollback_restore; then
+			reason=rolled_back
+		elif [ "$outcome" != rollback_start_failed ]; then
 			printf '%s\n' 'Rollback incomplete. The previous files are kept for the next attempt.'
+		fi
 	fi
 	[ -z "$snapshot_tmp" ] || rm -rf "$snapshot_tmp"
 	[ -z "$config_stage" ] || rm -rf "$config_stage"
@@ -295,12 +327,13 @@ cleanup() {
 		[ -d "$stage_dir" ] || rm -f "$upload_dir/.stage"
 		rmdir "$upload_dir"
 	fi
+	publish_info "$outcome" "${reason:--}$warnings"
 	printf '%s\n' "$outcome" >"$state_file"
 	exit "$rc"
 }
 
 run_update() {
-	outcome=failure work='' stage_dir='' snapshot_tmp='' config_stage='' upload_dir='' restore_active=0
+	outcome=failure reason='' warnings='' work='' stage_dir='' snapshot_tmp='' config_stage='' upload_dir='' restore_active=0
 	trap cleanup EXIT
 	trap 'exit 1' TERM INT HUP
 	case "$1" in
@@ -321,7 +354,7 @@ run_update() {
 	if [ -L "$binpath" ]; then
 		binpath="$(readlink -f "$binpath")" || return 1
 	fi
-	[ ! -d "$binpath" ] || { printf '%s\n' 'The executable path points to a directory.'; return 1; }
+	[ ! -d "$binpath" ] || { task_error core_directory 'The executable path points to a directory.'; return 1; }
 	bindir="$(dirname "$binpath")"
 	backup="$binpath.prev"
 	history="$binpath.backups"
@@ -331,7 +364,7 @@ run_update() {
 	if [ -e "$pending" ] || [ -L "$pending" ]; then
 		if [ "$1" = delete ]; then
 			outcome=rollback_failed
-			printf '%s\n' 'Finish recovering the interrupted restore before deleting a backup.'
+			task_error pending_restore 'Finish recovering the interrupted restore before deleting a backup.'
 			return 1
 		fi
 		if ! rollback_restore; then
@@ -340,7 +373,7 @@ run_update() {
 		fi
 	fi
 	case "$1" in
-		delete) delete_snapshot "$2" || { printf '%s\n' 'Failed to delete the selected backup.'; return 1; } ;;
+		delete) delete_snapshot "$2" || { task_error delete_failed 'Failed to delete the selected backup.'; return 1; } ;;
 		upload) upload_core "$3" ;;
 		backup|backup-core|backup-config|restore|restore-core|restore-config|restore-both) local_core_action "$@" ;;
 		force|'') update_core "$1" ;;
@@ -354,6 +387,7 @@ if ! flock -w 1 9; then
 	exit 2
 fi
 exec >/tmp/AdGuardHome_update.log 2>&1
+publish_info running
 printf 'running\n' >"$state_file" || exit 1
 if [ "$1" = --background ]; then
 	shift

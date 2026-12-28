@@ -11,6 +11,7 @@ var repositoryURL = 'https://github.com/' + releaseRepo;
 var callCoreInfo = rpc.declare({
 	object: 'luci.adguardhome',
 	method: 'getCoreInfo',
+	params: [ 'package_manager' ],
 	expect: { '': {} },
 	reject: true
 });
@@ -175,7 +176,7 @@ function coreIsRunning(services, binpath) {
 return baseclass.extend({
 	pluginVersion: pluginVersion,
 	repositoryURL: repositoryURL,
-	render: function() {
+	render: function(onCoreInfo) {
 		var badgeStyle = 'display:inline-flex;align-items:center;padding:0.4em 0.8em;' +
 			'border:1px solid;border-radius:999px;font-weight:600;line-height:1.4;';
 		var coreLabel = _('Core', 'AdGuard Home status');
@@ -196,7 +197,9 @@ return baseclass.extend({
 		}
 
 		function refreshCore() {
-			return callCoreInfo().then(function(info) {
+			return callCoreInfo(!!onCoreInfo).then(function(info) {
+				if (onCoreInfo)
+					onCoreInfo(info);
 				if (!info.core_exists)
 					setBadge(coreBadge, coreLabel + ': ' + _('no core'), false);
 				else if (!info.version)
@@ -206,6 +209,8 @@ return baseclass.extend({
 				else
 					setBadge(coreBadge, coreLabel + ': ' + info.version, true);
 			}).catch(function() {
+				if (onCoreInfo)
+					onCoreInfo({});
 				setBadge(coreBadge, coreLabel + ': ' + _('Status unavailable'), null);
 			});
 		}

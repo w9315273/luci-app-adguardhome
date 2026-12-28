@@ -73,6 +73,17 @@
 	max-width: 40rem;
 	min-width: 0;
 }
+.agh-update-status {
+	font-variant-numeric: tabular-nums;
+}
+.agh-core-package:empty,
+.agh-update-status:empty {
+	display: none;
+}
+.agh-core-package {
+	font-size: 0.9em;
+	opacity: 0.8;
+}
 .agh-upload-digest {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr);
@@ -138,6 +149,12 @@
 
 .agh-manual-card {
 	padding: 0.6em;
+}
+.agh-manual-card [role="status"] {
+	overflow-wrap: anywhere;
+}
+.agh-manual-card [role="status"]:empty {
+	display: none;
 }
 .agh-editor-wrap {
 	margin: 0 0 0.6em;

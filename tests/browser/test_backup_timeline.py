@@ -76,6 +76,17 @@ with sync_playwright() as runtime:
                       {'state': state, 'detail': detail, 'core_exists': detail == invalid})
         expect(feedback).to_have_text(f'{label}: {detail}' if label else detail)
 
+    for state, reason, warnings, text in [
+        ('backed_up', '', ['yaml_skipped'], skipped),
+        ('restore_failed', 'yaml_invalid', [], 'Restore failed: ' + invalid),
+        ('restore_failed', 'rolled_back', [], 'Restore failed: The previous files were restored.'),
+        ('restore_failed', 'restore_pair', [], 'Restore failed: The backup core could not validate the current YAML configuration. Try restoring both.'),
+        ('backed_up', '', ['prune_auto'], 'Could not prune the oldest automatic backup.')
+    ]:
+        page.evaluate('result => { Object.assign(historyData, result); return refreshHistory(); }',
+                      dict(state=state, reason=reason, warnings=warnings, detail='', core_exists='yaml_skipped' not in warnings))
+        expect(feedback).to_have_text(text)
+
     entries = [
         dict(id='1795392000-0002', created=1795392000, source='manual', version=None, has_core=False, has_config=True),
         dict(id='1795392000-0001', created=1795392000, source='manual', version='v1.0.0', has_core=True, has_config=False),
@@ -83,7 +94,7 @@ with sync_playwright() as runtime:
         dict(id='legacy', created=1795305600, source='legacy', version='v0.107.80', has_core=True, has_config=False),
     ]
     page.evaluate('''entries => {
-        Object.assign(historyData, {entries, state:'idle', detail:'', core_exists:true, config_exists:false});
+        Object.assign(historyData, {entries, state:'idle', detail:'', warnings:[], core_exists:true, config_exists:false});
         return refreshHistory();
     }''', entries)
     expect(create_core).to_be_enabled()

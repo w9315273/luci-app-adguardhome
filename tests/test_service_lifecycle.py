@@ -137,8 +137,42 @@ esac
         (self.path / 'work' / relative).write_text('http:\n  address: 192.0.2.3:3000\n')
         self.h.run_shell('uci set AdGuardHome.AdGuardHome.configpath="relative config.yaml"; start_service')
         self.assertEqual((self.path / 'command').read_text().splitlines(),
-                         [str(core), '-c', relative, '-w', str(self.path / 'work'),
+                         [str(core), '-c', str(self.path / 'work' / relative), '-w', str(self.path / 'work'),
                           '--web-addr', '192.0.2.3:3333', '-l', str(self.path / 'log with spaces')])
+
+    def test_relative_yaml_for_dns_password_and_watch(self):
+        source = (dns.ROOT / 'root/etc/init.d/AdGuardHome').read_text()
+        self.h.functions += '\n' + source[source.index('config_editor() {'):source.index('boot_service() {')]
+        work = self.path / "router's work"
+        work.mkdir()
+        config = work / 'config with spaces.yaml'
+        linked = work / 'linked config.yaml'
+        linked.symlink_to(config)
+        content = ('users:\n  - name: admin\n    password: old\n  - name: other\n    password: other\n'
+                   'dns:\n    nested:\n        port: 42\n    port: 3053 # DNS\nother:\n    port: 1234\n')
+        config.write_text(content)
+        password = '$2a$10$' + 'a' * 50 + '1./'
+        self.h.run_shell('''
+uci set AdGuardHome.AdGuardHome.workdir="$WORK"
+uci set AdGuardHome.AdGuardHome.configpath="linked config.yaml"
+uci set AdGuardHome.AdGuardHome.hashpass="$NEW_HASH"
+start_service
+''', WORK=str(work), NEW_HASH=password)
+        self.assertEqual(self.h.dns()['server'], ['127.0.0.1#3053'])
+        self.assertEqual((self.path / 'command').read_text().splitlines()[2], str(linked))
+        self.assertIn(str(linked), (self.path / 'keep').read_text().splitlines())
+        self.assertEqual(config.read_text(), content.replace('password: old', 'password: ' + password))
+        self.h.run_shell('uci set AdGuardHome.AdGuardHome.redirect=exchange; start_service')
+        self.assertTrue(linked.is_symlink())
+        self.assertEqual(config.read_text(), content.replace('password: old', 'password: ' + password)
+                         .replace('port: 3053', 'port: 53'))
+        self.assertEqual(self.h.dns()['port'], '3053')
+        self.h.run_shell('uci set AdGuardHome.AdGuardHome.redirect=dnsmasq-upstream; start_service')
+        self.assertIn('port: 3053 # DNS', config.read_text())
+        config.unlink()
+        self.h.run_shell('start_service')
+        self.assertEqual((self.path / 'command').read_text().splitlines(),
+                         ['/usr/share/AdGuardHome/watchconfig.sh', str(linked)])
 
     def exchange(self):
         self.h.run_shell('uci set AdGuardHome.AdGuardHome.redirect=exchange; reload_service')
